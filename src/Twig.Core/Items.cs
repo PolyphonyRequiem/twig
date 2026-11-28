@@ -125,6 +125,7 @@ public sealed record Seed : RetainedItem
     public string? ParentRelation { get; }
     public ResourceLink? Resource { get; }
     public ImmutableArray<CreationLink> Links { get; }
+    public Guid? CaptureRevision { get; init; }
 }
 
 public sealed record MergeResult(FieldValues Fields, ImmutableArray<string> Conflicts);

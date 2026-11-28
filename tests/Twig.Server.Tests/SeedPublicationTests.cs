@@ -88,34 +88,59 @@ public sealed class SeedPublicationTests
         fixture.Mirror.Attempts.ShouldBe(1);
     }
 
-    [Fact]
-    public async Task ChangedDraftRequiresAReviewBeforeAnyCreate()
+    [Theory]
+    [InlineData("updated title")]
+    [InlineData("same title")]
+    public async Task ChangedDraftRequiresAReviewBeforeAnyCreate(string finalTitle)
     {
         await using var fixture = await Fixture.OpenAsync();
         var previous = (await fixture.Send("prepare")).Handle.ShouldNotBeNull();
         await fixture.ChangeSeedTitle("updated title");
+        if (finalTitle == "same title") await fixture.ChangeSeedTitle(finalTitle);
 
         (await fixture.Send("submit", previous)).Outcome.ShouldBe("review-required");
         (await fixture.Send("observe", previous)).Observation.ShouldNotBeNull().Original.ShouldBe("not-dispatched");
         fixture.Mirror.Attempts.ShouldBe(0);
         var current = await fixture.Send("prepare");
-        current.Review.ShouldNotBeNull().Fields[NativeProvider.Title].Value.GetString().ShouldBe("updated title");
+        current.Review.ShouldNotBeNull().Fields[NativeProvider.Title].Value.GetString().ShouldBe(finalTitle);
         current.Handle.ShouldNotBe(previous);
     }
 
     [Fact]
-    public async Task OriginalAttributionDoesNotClearNewerSeedIntent()
+    public async Task RestagingAfterAdmissionClosesTheOriginalDispatchBarrier()
+    {
+        await using var fixture = await Fixture.OpenAsync();
+        var handle = (await fixture.Send("prepare")).Handle.ShouldNotBeNull();
+        await fixture.DisconnectBeforeDispatch(handle);
+        await fixture.ChangeSeedTitle("updated title");
+        await fixture.ChangeSeedTitle("same title");
+        fixture.ReleaseWorker();
+        await fixture.RestartOwner();
+
+        var result = (await fixture.Send("observe", handle)).Observation.ShouldNotBeNull();
+        result.Original.ShouldBe("not-dispatched");
+        result.Settlement.ShouldBe("unresolved");
+        fixture.Mirror.IssuedId.ShouldBeNull();
+        (await fixture.SeedRetained()).ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData("newer local intent")]
+    [InlineData("same title")]
+    public async Task OriginalAttributionDoesNotClearNewerSeedIntent(string finalTitle)
     {
         await using var fixture = await Fixture.OpenAsync();
         var handle = (await fixture.Send("prepare")).Handle.ShouldNotBeNull();
         await fixture.SubmitAndLoseReply(handle);
         await fixture.ChangeSeedTitle("newer local intent");
+        if (finalTitle == "same title") await fixture.ChangeSeedTitle(finalTitle);
+        await fixture.RestartOwner();
 
         var observed = (await fixture.Send("observe", handle)).Observation.ShouldNotBeNull();
         observed.Original.ShouldBe("acknowledged");
         observed.PublishedKey.ShouldNotBeNull().Id.ShouldBe(fixture.OriginalIssuedId);
         observed.Settlement.ShouldBe("preserved");
-        (await fixture.ReadSeed()).ShouldNotBeNull().Fields[NativeProvider.Title].Text.ShouldBe("newer local intent");
+        (await fixture.ReadSeed()).ShouldNotBeNull().Fields[NativeProvider.Title].Text.ShouldBe(finalTitle);
         fixture.Mirror.Attempts.ShouldBe(1);
     }
 

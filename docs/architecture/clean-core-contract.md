@@ -1226,9 +1226,10 @@ create intent and handle without a provider write. `submit` durably admits one
 original for that seed before daemon-owned dispatch. `observe` rechecks access
 and reports the original effect, attributable provider key (if known), and
 local settlement separately. Only the exact original attempt's verified
-mapping can settle the reviewed seed; missing or contradictory proof leaves it
-unresolved. Observation never resends, matches titles, or reads or updates a
-Bench.
+mapping can settle the exact reviewed seed revision. Restaging the same
+content does not restore that revision. Missing or contradictory proof leaves
+the seed unresolved. Observation never resends, matches titles, or reads or
+updates a Bench.
 
 `IProvider` exposes discovery, query, explicit-key read, apply of **one operation**, and
 verification. Query/read envelopes carry item and relationship observations, continuation

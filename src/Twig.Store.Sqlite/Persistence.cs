@@ -154,7 +154,7 @@ internal sealed record DraftData(KeyData Key, string Type, ItemData? Baseline, F
         Seed seed => new(KeyData.From(seed.Key), seed.Type, null, FieldData.From(seed.Fields),
             seed.Parent is null ? null : KeyData.From(seed.Parent), seed.ParentRelation,
             seed.Resource is null ? null : ResourceData.From(seed.Resource),
-            seed.Links.IsEmpty ? null : seed.Links.Select(CreationLinkData.From).ToArray()),
+            seed.Links.IsEmpty ? null : seed.Links.Select(CreationLinkData.From).ToArray(), seed.CaptureRevision),
         _ => throw new ArgumentException("Unknown retained item kind.", nameof(item)),
     };
 
@@ -163,8 +163,11 @@ internal sealed record DraftData(KeyData Key, string Type, ItemData? Baseline, F
         var key = Key.ToCore();
         var fields = FieldData.ToCore(Changes);
         if (Baseline is null)
+        {
+            if (CaptureRevision == Guid.Empty) throw new JsonException("Invalid seed capture revision.");
             return new Seed(key, Type, fields, Parent?.ToCore(), ParentRelation, Resource?.ToCore(),
-                Links?.Select(link => link.ToCore()));
+                Links?.Select(link => link.ToCore())) { CaptureRevision = CaptureRevision };
+        }
         if (Parent is not null || ParentRelation is not null || Resource is not null || Links is { Length: > 0 })
             throw new JsonException("Creation intent belongs to a seed.");
         return new LocalEdits(key, Type, Baseline.ToCore(), fields) { CaptureRevision = CaptureRevision };

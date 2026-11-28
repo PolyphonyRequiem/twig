@@ -18,6 +18,14 @@ internal interface IReviewedSeedDispatch
 
 internal sealed partial class CoreWorkspace
 {
+    internal static string? ReviewedSeedCapture(RetainedItem draft)
+        => draft is Seed { CaptureRevision: { } revision } && revision != Guid.Empty ? revision.ToString("D") : null;
+
+    internal Task<Result<bool>> SettleReviewedSeedAsync(Plan plan, CancellationToken ct)
+        => plan.Review is { } review && plan.Operations is [{ Kind: OpKind.Create } create]
+            ? SettleVerifiedDraftsAsync(plan, [new(create.Item, review.Capture)], ReviewedSeedCapture, ct)
+            : Task.FromResult(Result<bool>.Fail(ErrorCode.Indeterminate, "Settlement requires the exact original seed review."));
+
     internal async Task<Result<bool>> AdmitSeedSourceAsync(CancellationToken ct)
     {
         var current = await provider.DiscoverSchemaAsync(connection, ct);

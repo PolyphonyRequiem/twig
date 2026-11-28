@@ -643,7 +643,7 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
             return Result<Seed>.Fail(ErrorCode.Conflict, "The retained seed type differs; no existing intent was replaced.");
         var draft = new Seed(key, type, previous?.Fields.Overlay(fields) ?? fields,
             parent ?? previous?.Parent, parentRelation ?? previous?.ParentRelation, resource ?? previous?.Resource,
-            links ?? previous?.Links);
+            links ?? previous?.Links) { CaptureRevision = Guid.NewGuid() };
         var committed = await store.CommitAsync(connection, snapshot.Version,
             Copy(snapshot, snapshot.Version + 1, retainedItems: snapshot.RetainedItems.Where(d => d.Key != key).Append(draft)), ct).ConfigureAwait(false);
         return committed.IsSuccess ? Result<Seed>.Ok(draft) : Result<Seed>.Fail(committed.Error);
@@ -666,7 +666,8 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
         if (drafts.All(draft => draft.Resource == resource)) return Result<bool>.Ok(true);
         var keys = drafts.Select(draft => draft.Key).ToHashSet();
         var next = current.Value.RetainedItems.Select(item => item is Seed seed && keys.Contains(seed.Key)
-            ? new Seed(seed.Key, seed.Type, seed.Fields, seed.Parent, seed.ParentRelation, resource, seed.Links) : item);
+            ? new Seed(seed.Key, seed.Type, seed.Fields, seed.Parent, seed.ParentRelation, resource, seed.Links)
+                { CaptureRevision = Guid.NewGuid() } : item);
         var committed = await store.CommitAsync(connection, expectedVersion,
             Copy(current.Value, expectedVersion + 1, retainedItems: next), ct).ConfigureAwait(false);
         return committed.IsSuccess ? Result<bool>.Ok(true) : Result<bool>.Fail(committed.Error);
@@ -685,7 +686,8 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
             || current.Value.Journal.Any(row => row.Status != OpStatus.Planned && current.Value.Plans
                 .Single(plan => plan.Digest == row.Digest).Operations[row.Operation].Item == capture.Key))
             return Result<bool>.Fail(ErrorCode.Indeterminate, "An attempted creation UUID owns this seed; link intent cannot replace its fenced creation.");
-        var changed = new Seed(capture.Key, capture.Type, capture.Fields, parent, parentRelation, capture.Resource, links);
+        var changed = new Seed(capture.Key, capture.Type, capture.Fields, parent, parentRelation, capture.Resource, links)
+            { CaptureRevision = Guid.NewGuid() };
         var drafts = current.Value.RetainedItems.Select(draft => draft.Key == capture.Key ? changed : draft).ToArray();
         var remaining = drafts.OfType<Seed>().Where(draft => !current.Value.Mappings.Any(mapping => mapping.Local == draft.Key)).ToList();
         while (remaining.Count != 0)
@@ -714,7 +716,7 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
                 .Single(plan => plan.Digest == row.Digest).Operations[row.Operation].Item == capture.Key))
             return Result<Seed>.Fail(ErrorCode.Indeterminate, "An attempted UUID owns this seed; edits cannot replace its fenced creation.");
         var changed = new Seed(capture.Key, capture.Type, capture.Fields.Overlay(fields),
-            capture.Parent, capture.ParentRelation, capture.Resource, capture.Links);
+            capture.Parent, capture.ParentRelation, capture.Resource, capture.Links) { CaptureRevision = Guid.NewGuid() };
         var committed = await store.CommitAsync(connection, expectedVersion,
             Copy(current.Value, expectedVersion + 1, retainedItems: current.Value.RetainedItems.Where(draft => draft.Key != capture.Key).Append(changed)), ct).ConfigureAwait(false);
         return committed.IsSuccess ? Result<Seed>.Ok(changed) : Result<Seed>.Fail(committed.Error);
@@ -810,6 +812,9 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
         if (draft is null) return Result<CoreDraftPreview>.Fail(ErrorCode.NotFound, "No local edits or seed exist for the exact target.");
         if (seedSubmission is not null && (draft is not Seed || draft.Key != key || provider is not IOriginalUpdateProvider))
         return Result<CoreDraftPreview>.Fail(ErrorCode.Unsupported, "The exact seed must support original-attempt publication.");
+        var seedCapture = seedSubmission is null ? null : ReviewedSeedCapture(draft);
+        if (seedSubmission is not null && seedCapture is null)
+        return Result<CoreDraftPreview>.Fail(ErrorCode.Conflict, "The private seed has no retained revision to review.");
         if (seedSubmission is not null && read.Value.Mappings.Any(mapping => mapping.Local == key))
         return Result<CoreDraftPreview>.Fail(ErrorCode.Conflict, "Observe the seed's original publication instead.");
         if (review is not null && !OwnsPlanReview(review))
@@ -885,7 +890,8 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
         if (!current.Value.RetainedItems.Any(d => SameDraft(d, draft)))
             return Result<CoreDraftPreview>.Fail(ErrorCode.Conflict, "Retained intent changed during preview; no intent was silently rebased.");
         var operations = (precedingCreates ?? []).Append(op).ToImmutableArray();
-        var binding = seedSubmission is { } handle ? new ReviewBinding(handle, storeInstance, nativeActor, OwnerCapture(draft)) : null;
+        var binding = seedSubmission is { } handle && seedCapture is not null
+            ? new ReviewBinding(handle, storeInstance, nativeActor, seedCapture) : null;
         var plan = new Plan(connection, schema.Fingerprint, current.Value.Version, operations,
             policy.Value.Document.Identity, policy.Value.Document.Revision, binding);
         var checkedPolicy = await CheckPolicyAsync(plan, schema, policy.Value, ct, review,
@@ -1302,7 +1308,7 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
         && left.Fields.Equals(right.Fields) && (left, right) switch
         {
             (LocalEdits a, LocalEdits b) => a.EditBaseline.Revision == b.EditBaseline.Revision && a.CaptureRevision == b.CaptureRevision,
-            (Seed a, Seed b) => a.Parent == b.Parent && a.ParentRelation == b.ParentRelation
+            (Seed a, Seed b) => a.CaptureRevision == b.CaptureRevision && a.Parent == b.Parent && a.ParentRelation == b.ParentRelation
                 && a.Resource == b.Resource && a.Links.SequenceEqual(b.Links),
             _ => false,
         };

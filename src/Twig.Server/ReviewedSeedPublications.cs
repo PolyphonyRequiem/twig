@@ -68,7 +68,7 @@ internal sealed class ReviewedSeedPublications(
         try
         {
             var admitted = await source.Store.AdmitSeedPublicationAsync(source.Stamp.Connection, handle, key,
-                seed => source.Workspace.OwnerCapture(seed) == original.Value.Binding.Capture, ct);
+                seed => CoreWorkspace.ReviewedSeedCapture(seed) == original.Value.Binding.Capture, ct);
             if (!admitted.IsSuccess) return Result<SeedAdmission>.Fail(admitted.Error);
             if (!admitted.Value) return Result<SeedAdmission>.Ok(SeedAdmission.AlreadyAdmitted);
             owned = true;
@@ -98,7 +98,7 @@ internal sealed class ReviewedSeedPublications(
             if (!original.IsSuccess) return Result<ObservedSeedPublication>.Fail(original.Error);
             running = inFlight.ContainsKey(handle);
         }
-        var (row, plan, binding) = original.Value;
+        var (row, plan, _) = original.Value;
         var observation = new ObservedSeedPublication(row.Dispatch is not null || running && row.Admitted
             ? SeedEffect.Uncertain : SeedEffect.NotDispatched, running && row.Admitted, SeedSettlement.Unresolved);
         if (!running && row.Dispatch is { } storedDispatch)
@@ -120,7 +120,7 @@ internal sealed class ReviewedSeedPublications(
             {
                 var allowed = await AuthorizeAsync(source, ct);
                 if (!allowed.IsSuccess) return Result<ObservedSeedPublication>.Fail(allowed.Error);
-                var settled = await source.Workspace.SettleVerifiedDraftsAsync(plan, [new(key, binding.Capture)], ct);
+                var settled = await source.Workspace.SettleReviewedSeedAsync(plan, ct);
                 if (!settled.IsSuccess && settled.Error.Code != ErrorCode.Conflict)
                     return Result<ObservedSeedPublication>.Fail(settled.Error);
                 observation = observation with { Settlement = settled.IsSuccess ? SeedSettlement.Settled : SeedSettlement.Preserved };
@@ -224,7 +224,7 @@ internal sealed class ReviewedSeedPublications(
         public async Task OpenAsync(SubmissionDispatch request, CancellationToken ct)
         {
             var opened = await source.Store.OpenSeedDispatchAsync(source.Stamp.Connection, handle, key,
-                seed => source.Workspace.OwnerCapture(seed) == capture,
+                seed => CoreWorkspace.ReviewedSeedCapture(seed) == capture,
                 JsonSerializer.Serialize(request, Json.SubmissionDispatch), ct);
             if (!opened.IsSuccess || !opened.Value)
                 throw new IOException("The original seed dispatch barrier was not opened.");

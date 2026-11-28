@@ -55,22 +55,28 @@ interactive sign-in. Azure CLI is not required.
 
 ### GitHub
 
-Sign in using `gh` first, then bind the exact account to your connection:
+**Not runnable today:** the
+[installed execution v2 hold](docs/architecture/cold-cutover-qualification.md)
+remains in effect. A regular source build does not bypass the hold, and the
+isolated qualification owner does not admit `init`.
 
-```sh
-twig connection add --provider github --host github.com --repository owner/repo
-twig connection bind --provider github --host github.com --repository owner/repo --account my-account
-twig init --provider github --host github.com --repository owner/repo
-twig show 42 --refresh
-```
+After activation, the intended fresh-worktree flow is to sign in separately
+with `gh auth login`, then use
+`twig init --provider github --host github.com --repository owner/repo --account my-account`.
+The init handler registers the connection and binds the named account locally
+before initializing the worktree. It does not use the active `gh` account or
+ambient tokens instead.
 
 GitHub support is deliberately narrower than ADO: queries are bounded, writes
 are observed-non-atomic, and external workflow rules are not discovered.
 See [provider differences](docs/getting-started.md#provider-differences).
 
-For a repository that already has `twig.json`, run just `twig init` after registering
-and binding the matching connection on your device. Keep the manifest unchanged:
-it declares provider dimensions, not a contributor's credential or a device-local ID.
+The separate pre-provisioning workflow uses
+[`twig connection add` and `twig connection bind`](docs/commands/system/auth-login.md)
+outside a worktree. After activation, a matching `twig.json` and pre-provisioned
+binding let you omit the arguments to `twig init`.
+Keep the manifest unchanged: it declares provider dimensions, not a
+contributor's credential or a device-local ID.
 `twig connection list` lists all registrations through the server, regardless of
 the current directory. Credentials and bindings remain private to the local user.
 

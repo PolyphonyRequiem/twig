@@ -211,6 +211,10 @@ public sealed class OwnerUpdateProcessTests(Xunit.Abstractions.ITestOutputHelper
             var server = packages is null ? Path.Combine(AppContext.BaseDirectory, "Twig.Server.exe")
                 : Path.Combine(packages, "unpacked-server", "server-win-x64", "Twig.Server.exe");
             var certificate = Environment.GetEnvironmentVariable("TWIG_TEST_OWNER_CERT")!;
+            var desktopCanvas = desktop ? Environment.GetEnvironmentVariable("TWIG_TEST_DESKTOP_CANVAS_ROOT") : null;
+            if (desktopCanvas is not null && (!Path.IsPathFullyQualified(desktopCanvas)
+                || !File.Exists(Path.Combine(desktopCanvas, "current.json"))))
+                throw new ArgumentException("Supply an absolute extracted candidate Canvas package for the desktop fixture.");
             using var socket = new TcpListener(IPAddress.Loopback, 0);
             socket.Start();
             var port = ((IPEndPoint)socket.LocalEndpoint).Port.ToString();
@@ -441,6 +445,29 @@ public sealed class OwnerUpdateProcessTests(Xunit.Abstractions.ITestOutputHelper
                 status.RootElement.GetProperty("desktopDeveloperMode").GetString().ShouldBe("native-only-v1");
                 var desktopRun = await File.ReadAllLinesAsync(Path.Combine(home, "owner.run"));
                 status.RootElement.GetProperty("executionSession").GetString().ShouldBe($"local-execution-v2/{desktopRun[0]}");
+                if (desktopCanvas is not null)
+                {
+                    var origin = new Uri($"https://localhost:{port}");
+                    using var ownerHttp = new HttpClient(new HttpClientHandler
+                    {
+                        UseDefaultCredentials = true,
+                        UseProxy = false,
+                        AllowAutoRedirect = false
+                    }) { BaseAddress = origin, Timeout = TimeSpan.FromSeconds(15) };
+                    const string pagePath = "/canvas?hosting=twig";
+                    using var anonymousPage = await http.GetAsync(new Uri(origin, pagePath));
+                    anonymousPage.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+                    anonymousPage.Headers.WwwAuthenticate.Select(value => value.Scheme).ShouldContain("Negotiate");
+                    using var page = await ownerHttp.GetAsync(pagePath);
+                    page.StatusCode.ShouldBe(HttpStatusCode.OK);
+                    page.Content.Headers.ContentType?.MediaType.ShouldBe("text/html");
+                    page.Headers.GetValues("Content-Security-Policy").Single().ShouldContain("connect-src 'self'");
+                    using var entry = await ownerHttp.GetAsync("/canvas-entry.js");
+                    entry.StatusCode.ShouldBe(HttpStatusCode.OK);
+                    entry.Content.Headers.ContentType?.MediaType.ShouldBe("text/javascript");
+                    entry.Headers.GetValues("X-Twig-Canvas-Version").Single()
+                        .ShouldBe(page.Headers.GetValues("X-Twig-Canvas-Version").Single());
+                }
                 (await Cli(null, "plan", "continue", "foreign", "--bench", displayBench.ToString("D"), "-o", "json")).Code.ShouldBe(2);
                 var refresh = await Cli(null, "workspace", "--bench", "Unrelated pin", "--refresh", "-o", "json");
                 refresh.Code.ShouldBe(0, refresh.Error);
@@ -1044,7 +1071,9 @@ public sealed class OwnerUpdateProcessTests(Xunit.Abstractions.ITestOutputHelper
             }
             async Task StartOwner()
             {
-                owner = Run(server, false, ["--data-dir", home, "--port", port, "--https-certificate", certificate]);
+                string[] arguments = ["--data-dir", home, "--port", port, "--https-certificate", certificate];
+                if (desktopCanvas is not null) arguments = [.. arguments, "--canvas-root", desktopCanvas];
+                owner = Run(server, false, arguments);
                 var errors = ownerErrors = owner.StandardError.ReadToEndAsync();
                 _ = owner.StandardOutput.ReadToEndAsync();
                 var failure = "Missing owner run record.";

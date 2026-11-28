@@ -86,7 +86,7 @@ internal static class CommandExamples
             // bind the endpoint to it, initialize the checkout against that binding, then
             // verify access. `init` only performs the third step — it requires an identity
             // already enrolled and bound (no account fallback). Verification uses
-            // `process --refresh`, a real read-only ADO metadata request, because
+            // `process`, a real read-only ADO metadata request, because
             // `connection status` only inspects LOCAL saved state and never contacts ADO.
             "twig auth login --identity work                                        1) enroll an identity, once",
             "twig connection add --provider ado --org contoso --project Fabrikam     2) register the project",
@@ -98,7 +98,7 @@ internal static class CommandExamples
             "twig init --provider twig --database personal                          Create or select the named native database; keep a separate workspace client store",
             "twig init --provider twig --database team-work -o json                  Share this owner's named database across explicitly initialized repositories",
             "twig init --org contoso --project Fabrikam --team \"Team A\"             Initialize with an explicit team",
-            "twig process --refresh                                                 5) verify remote metadata access without work-item sync",
+            "twig process                                                           5) verify remote metadata access without work-item sync",
             "twig connection status                                                 optional: inspect the local binding (no ADO call)",
         ],
         ["show"] =
@@ -142,11 +142,10 @@ internal static class CommandExamples
         ],
         ["process"] =
         [
-            "twig process               List all work item types with state counts",
-            "twig process Task          Show states, fields, and transitions for Task type",
-            "twig process Bug -o json   Show Bug type details as JSON",
-            "twig process --refresh     Recover process and field metadata without syncing work items",
-            "twig process description <type-ref> -o json       Inspect the pinned provider's declared requirements",
+            "twig process                                      Discover type references and state counts",
+            "twig process <type-ref>                           Explore one type's fields, states, transitions, and rules",
+            "twig process <type-ref> -o json                   Read the same type overview as JSON",
+            "twig process description <type-ref> -o json       Read the versioned Core schema for one type",
         ],
         ["process layout"] =
         [
@@ -157,10 +156,10 @@ internal static class CommandExamples
         ],
         ["process description"] =
         [
-            "twig process description                            Summarise every type in this project's process",
-            "twig process description -o json --out proc.json    Write the complete document, for diffing",
-            "twig process description Niflheim.Grilling          Describe one type, by its reference name",
-            "twig process description Niflheim.Grilling -o json --sections requirements  Read scoped requirements",
+            "twig process description -o json                                   Read the versioned Core schema for all types",
+            "twig process description -o json --out proc.json                   Write the complete Core schema to a file",
+            "twig process description <type-ref> -o json                        Read the Core schema for one type",
+            "twig process description <type-ref> -o json --sections requirements  Read scoped rules for one type",
         ],
         ["new"] =
         [

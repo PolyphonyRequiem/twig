@@ -5,7 +5,14 @@ using System.Security.Cryptography.X509Certificates;
 using Bench.Application;
 using Bench.Infrastructure;
 using Twig.Server;
+using Twig.Server.Definitions;
 using Twig.Infrastructure.Services;
+
+if (args.FirstOrDefault() == "--bench-definitions")
+{
+    Environment.ExitCode = await BenchDefinitionRole.Run(args);
+    return;
+}
 
 var fixtureRequested = Environment.GetEnvironmentVariable("TWIG_OWNER_FIXTURE_ID") is not null;
 if (args.FirstOrDefault() is CommandWorkerSupervisor.WorkerMode or "--commands-only")

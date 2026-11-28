@@ -1,0 +1,244 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.Builder;
+using Twig.Server.Definitions;
+using Xunit;
+
+namespace Twig.Server.Tests;
+
+public sealed class BenchDefinitionHttpTests
+{
+    [Fact]
+    public async Task KnowingAKeyDoesNotGrantAccessToAPrivateDefinition()
+    {
+        using var root = new TestDirectory();
+        var authority = Guid.NewGuid();
+        await using var app = await Start(root, authority);
+        using var owner = Client(root, app, OwnerToken);
+        using var other = Client(root, app, OtherToken);
+        using var anonymous = Client(root, app);
+        using var created = await Send(owner, HttpMethod.Post, AuthorityPath(authority), """{"name":"Today","rules":[]}""");
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var (path, _) = await Identity(created);
+
+        using var ownRead = await owner.GetAsync(path);
+        Assert.Equal(HttpStatusCode.OK, ownRead.StatusCode);
+        using var deniedRead = await other.GetAsync(path);
+        Assert.Equal(HttpStatusCode.NotFound, deniedRead.StatusCode);
+        Assert.DoesNotContain("Today", await deniedRead.Content.ReadAsStringAsync());
+        using var anonymousRead = await anonymous.GetAsync(path);
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymousRead.StatusCode);
+        using var anonymousCreate = await Send(anonymous, HttpMethod.Post, AuthorityPath(authority), """{"name":"Today","rules":[]}""");
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymousCreate.StatusCode);
+    }
+
+    [Fact]
+    public async Task SameNamedDefinitionsKeepTheirIssuersAndOnlyOneConcurrentEditWins()
+    {
+        using var root = new TestDirectory();
+        var localAuthority = Guid.NewGuid();
+        var sharedAuthority = Guid.NewGuid();
+        await using var localApp = await Start(root, localAuthority);
+        await using var sharedApp = await Start(root, sharedAuthority);
+        using var local = Client(root, localApp, OwnerToken);
+        using var owner = Client(root, sharedApp, OwnerToken);
+        using var editor = Client(root, sharedApp, OtherToken);
+        using var viewer = Client(root, sharedApp, ViewerToken);
+        using var localDefinition = await Send(local, HttpMethod.Post, AuthorityPath(localAuthority), """{"name":"Today","rules":[]}""");
+        using var sharedDefinition = await Send(owner, HttpMethod.Post, AuthorityPath(sharedAuthority), $$"""
+            {"name":"Today","rules":[],"grants":[{"actor":"{{OtherId:D}}","access":"edit"},{"actor":"{{ViewerId:D}}","access":"read"}]}
+            """);
+        Assert.Equal(HttpStatusCode.Created, sharedDefinition.StatusCode);
+        var (localPath, _) = await Identity(localDefinition);
+        var (sharedPath, revision) = await Identity(sharedDefinition);
+        Assert.StartsWith($"{Collection}/{localAuthority:D}/", localPath);
+        Assert.StartsWith($"{Collection}/{sharedAuthority:D}/", sharedPath);
+        using var wrongIssuer = await local.GetAsync(sharedPath);
+        Assert.Equal(HttpStatusCode.NotFound, wrongIssuer.StatusCode);
+        using var read = await viewer.GetAsync(sharedPath);
+        Assert.Equal(HttpStatusCode.OK, read.StatusCode);
+        string Edit(string name) => $$"""{"revision":"{{revision}}","name":"{{name}}","rules":[]}""";
+        using var denied = await Send(viewer, HttpMethod.Put, sharedPath, Edit("Forbidden"));
+        Assert.Equal(HttpStatusCode.NotFound, denied.StatusCode);
+        var changes = await Task.WhenAll(Send(editor, HttpMethod.Put, sharedPath, Edit("First")),
+            Send(owner, HttpMethod.Put, sharedPath, Edit("Second")));
+        using var first = changes[0];
+        using var second = changes[1];
+        var winner = Assert.Single(changes, result => result.StatusCode == HttpStatusCode.OK);
+        Assert.Single(changes, result => result.StatusCode == HttpStatusCode.Conflict);
+        var (winnerPath, winnerRevision) = await Identity(winner);
+        Assert.Equal(sharedPath, winnerPath);
+        Assert.NotEqual(revision, winnerRevision);
+        using var staleCopy = await Send(viewer, HttpMethod.Post, sharedPath + "/copy",
+            $$"""{"revision":"{{revision}}","name":"Fork"}""");
+        Assert.Equal(HttpStatusCode.Conflict, staleCopy.StatusCode);
+        using var copied = await Send(viewer, HttpMethod.Post, sharedPath + "/copy",
+            $$"""{"revision":"{{winnerRevision}}","name":"Fork"}""");
+        Assert.Equal(HttpStatusCode.Created, copied.StatusCode);
+        var (copyPath, _) = await Identity(copied);
+        Assert.NotEqual(sharedPath, copyPath);
+        using var privateCopy = await editor.GetAsync(copyPath);
+        Assert.Equal(HttpStatusCode.NotFound, privateCopy.StatusCode);
+
+        await sharedApp.StopAsync();
+        await using var restarted = await Start(root, sharedAuthority);
+        using var reader = Client(root, restarted, ViewerToken);
+        using var retained = await reader.GetAsync(sharedPath);
+        Assert.Equal((sharedPath, winnerRevision), await Identity(retained));
+    }
+
+    [Fact]
+    public async Task RulesAcceptOnlyPortableSelectorsAndRejectExactOpposition()
+    {
+        using var root = new TestDirectory();
+        var authority = Guid.NewGuid();
+        await using var app = await Start(root, authority);
+        using var owner = Client(root, app, OwnerToken);
+        const string scope = "e8f9438e-254a-4737-91ca-459a4359a6f1";
+        const string pin = $$"""{"effect":"include","kind":"pin","provider":"ado","resourceScope":"{{scope}}","target":"47"}""";
+        const string all = $$"""{"effect":"include","kind":"all","provider":"ado","resourceScope":"{{scope}}"}""";
+        const string savedQuery = $$"""{"effect":"exclude","kind":"saved-query","provider":"ado","resourceScope":"{{scope}}","target":"ddd592d7-ae73-443a-bbc6-267a864ac636"}""";
+        var excludedPin = pin.Replace("include", "exclude");
+        string Body(string rules) => $$"""{"name":"Today","rules":[{{rules}}]}""";
+        using var opposed = await Send(owner, HttpMethod.Post, AuthorityPath(authority), Body($"{pin},{excludedPin}"));
+        Assert.Equal(HttpStatusCode.BadRequest, opposed.StatusCode);
+
+        foreach (var invalid in new[]
+        {
+            pin.Replace("\"47\"", "\"047\""), pin.Replace("\"47\"", "\"seed:47\""),
+            pin.Replace(scope, "private-connection"), pin.Replace("\"target\"", "\"connection\""),
+            pin.Replace("\"target\"", "\"credential\""), pin.Replace("\"pin\"", "\"seed\""),
+            pin.Replace("\"target\":\"47\"", "\"target\":\"47\",\"target\":\"48\""), "null"
+        })
+        {
+            using var refused = await Send(owner, HttpMethod.Post, AuthorityPath(authority), Body(invalid));
+            Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+        }
+
+        using var created = await Send(owner, HttpMethod.Post, AuthorityPath(authority), Body($"{all},{excludedPin},{savedQuery}"));
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var (path, revision) = await Identity(created);
+        using var read = JsonDocument.Parse(await owner.GetStringAsync(path));
+        var rules = read.RootElement.GetProperty("rules");
+        Assert.Equal(new[] { "all", "pin", "saved-query" }, rules.EnumerateArray().Select(rule => rule.GetProperty("kind").GetString()));
+        Assert.Equal("47", rules[1].GetProperty("target").GetString());
+
+        using var wrongType = await owner.PutAsync(path, new StringContent("""{"name":"Ignored"}"""));
+        Assert.Equal(HttpStatusCode.BadRequest, wrongType.StatusCode);
+        var newPin = pin.Replace("\"47\"", "\"48\"");
+        using var edited = await Send(owner, HttpMethod.Put, path,
+            $$"""{"revision":"{{revision}}","name":"Today","rules":[{{newPin}}]}""");
+        Assert.Equal(HttpStatusCode.OK, edited.StatusCode);
+        var (samePath, newRevision) = await Identity(edited);
+        Assert.Equal(path, samePath);
+        Assert.NotEqual(revision, newRevision);
+        using var updated = JsonDocument.Parse(await owner.GetStringAsync(path));
+        Assert.Equal("48", Assert.Single(updated.RootElement.GetProperty("rules").EnumerateArray()).GetProperty("target").GetString());
+    }
+
+    [Fact]
+    public async Task AnUnavailableAuthorityDoesNotQueueTheEdit()
+    {
+        using var root = new TestDirectory();
+        var authority = Guid.NewGuid();
+        await using var app = await Start(root, authority);
+        using var owner = Client(root, app, OwnerToken);
+        using var created = await Send(owner, HttpMethod.Post, AuthorityPath(authority), """{"name":"Today","rules":[]}""");
+        var (path, revision) = await Identity(created);
+        var database = Path.Combine(root.Path, $"{authority:D}.db");
+        File.Move(database, database + ".held");
+        try
+        {
+            using var refused = await Send(owner, HttpMethod.Put, path,
+                $$"""{"revision":"{{revision}}","name":"Unapplied","rules":[]}""");
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, refused.StatusCode);
+            Assert.False(File.Exists(database));
+        }
+        finally
+        {
+            File.Move(database + ".held", database);
+        }
+        using var current = await owner.GetAsync(path);
+        Assert.Equal((path, revision), await Identity(current));
+        Assert.Contains("Today", await current.Content.ReadAsStringAsync());
+
+        using var disconnected = Client(root, app, OwnerToken);
+        await app.StopAsync();
+        await Assert.ThrowsAsync<HttpRequestException>(() => Send(disconnected, HttpMethod.Put, path,
+            $$"""{"revision":"{{revision}}","name":"Offline","rules":[]}"""));
+        await using var restarted = await Start(root, authority);
+        using var reconnected = Client(root, restarted, OwnerToken);
+        using var unchanged = await reconnected.GetAsync(path);
+        Assert.Equal((path, revision), await Identity(unchanged));
+    }
+
+    private const string Collection = "/api/v1/bench-definitions";
+    private static string AuthorityPath(Guid authority) => $"{Collection}/{authority:D}";
+    private static readonly string OwnerToken = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+    private static readonly string OtherToken = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+    private static readonly string ViewerToken = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+    private static readonly Guid OwnerId = Guid.NewGuid();
+    private static readonly Guid OtherId = Guid.NewGuid();
+    private static readonly Guid ViewerId = Guid.NewGuid();
+
+    private static async Task<WebApplication> Start(TestDirectory root, Guid authority)
+    {
+        var app = BenchDefinitionHost.Build(new(IPAddress.Loopback, 0), root.Certificate, authority,
+            Path.Combine(root.Path, $"{authority:D}.db"),
+            [new(OwnerId, Digest(OwnerToken)), new(OtherId, Digest(OtherToken)), new(ViewerId, Digest(ViewerToken))]);
+        await app.StartAsync();
+        return app;
+    }
+
+    private static string Digest(string token) => Convert.ToHexStringLower(
+        SHA256.HashData(Encoding.ASCII.GetBytes(token)));
+
+    private static HttpClient Client(TestDirectory root, WebApplication app, string? token = null)
+    {
+        var fingerprint = root.Certificate.GetCertHashString(HashAlgorithmName.SHA256);
+        var client = new HttpClient(new HttpClientHandler
+        {
+            AllowAutoRedirect = false,
+            ServerCertificateCustomValidationCallback = (_, peer, _, _) =>
+                peer?.GetCertHashString(HashAlgorithmName.SHA256) == fingerprint
+        }) { BaseAddress = new(app.Urls.Single()) };
+        if (token is not null) client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return client;
+    }
+
+    private static Task<HttpResponseMessage> Send(HttpClient client, HttpMethod method, string path, string body) =>
+        client.SendAsync(new(method, path) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
+
+    private static async Task<(string Path, string Revision)> Identity(HttpResponseMessage response)
+    {
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var value = json.RootElement;
+        return ($"{Collection}/{value.GetProperty("authority").GetGuid():D}/{value.GetProperty("id").GetGuid():D}",
+            value.GetProperty("revision").GetString() ?? throw new InvalidDataException("Revision missing."));
+    }
+
+    private sealed class TestDirectory : IDisposable
+    {
+        private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory("twig-definition-");
+        public string Path => directory.FullName;
+        public X509Certificate2 Certificate { get; } = MakeCertificate();
+
+        private static X509Certificate2 MakeCertificate()
+        {
+            using var key = RSA.Create(2048);
+            using var certificate = new CertificateRequest("CN=127.0.0.1", key, HashAlgorithmName.SHA256,
+                RSASignaturePadding.Pkcs1).CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
+            return X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pfx), null);
+        }
+
+        public void Dispose()
+        {
+            Certificate.Dispose();
+            directory.Delete(recursive: true);
+        }
+    }
+}

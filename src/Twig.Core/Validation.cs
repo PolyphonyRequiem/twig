@@ -384,6 +384,29 @@ public static partial class Core
         }
     }
 
+    internal static Result<FieldValues> FieldEditDependencies(ProcessSchema schema, WorkItem source, FieldValues changes)
+    {
+        var type = schema.Types.SingleOrDefault(value => value.Reference == source.Type);
+        if (type is null)
+            return Result<FieldValues>.Fail(ErrorCode.Unavailable, "The exact field edit type is unavailable.");
+        var evaluated = EvaluateRules(type, source.Fields, source.Fields.Overlay(changes));
+        if (!evaluated.IsSuccess) return Result<FieldValues>.Fail(evaluated.Error);
+        var rules = type.Rules.Where(rule => !rule.Disabled).ToArray();
+        var references = changes.Keys.Append(type.StateField)
+            .Concat(rules.SelectMany(rule => rule.Conditions).Select(condition => condition.Field))
+            .Concat(rules.Where(rule => rule.Action == RuleAction.Default).Select(rule => rule.Field))
+            .Concat(evaluated.Value.Active.Where(rule => rule.Action is RuleAction.Required or RuleAction.Allowed)
+                .Select(rule => rule.Field));
+        var dependencies = FieldValues.Empty;
+        foreach (var reference in references.Distinct(StringComparer.Ordinal))
+        {
+            if (!source.Fields.TryGetValue(reference, out var value) || value.Kind == FieldKind.Raw)
+                return Result<FieldValues>.Fail(ErrorCode.Unavailable, "A reviewed field or a validation input could not be observed.");
+            dependencies = dependencies.Set(reference, value);
+        }
+        return Result<FieldValues>.Ok(dependencies);
+    }
+
     public static Result<EditorEvaluation> EvaluateEditorFields(ProcessSchema schema, WorkItem source, FieldValues changes,
         bool atomicFields, string? typeOverride = null)
     {

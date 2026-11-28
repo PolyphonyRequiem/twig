@@ -1203,6 +1203,23 @@ neither old plan bytes nor old digests are silently translated.
 
 ## Provider execution and outcomes
 
+The typed owner pipe accepts version 1 `FieldEdit` requests against the explicit
+connection ID and native item ID used by `ItemRead`. `prepare` returns the
+requested and reviewed field values, the optional local edit revision, and the
+concurrency guarantee. It returns the handle before any provider mutation can
+start. `submit` admits that handle once, with execution owned by the daemon
+rather than the requesting stream. Reconnect with `observe`, not another submit.
+None of these operations resolves a Bench.
+
+Dispatch requires the reviewed values and validation inputs to match a fresh
+observation. Where supported, the provider guards the resulting write against
+that fresh revision; `observed-non-atomic` means a provider change can still
+race the write. Observe requires current access and reports original effect
+evidence, current readback, and local settlement independently. Matching
+readback is not proof of original success. It can settle an exact, complete
+retained edit without touching a later revision or its baseline. A stopped
+daemon does not automatically retry an admitted original after restart.
+
 `IProvider` exposes discovery, query, explicit-key read, apply of **one operation**, and
 verification. Query/read envelopes carry item and relationship observations, continuation
 and completeness. A missing/failed page is not an exhaustive empty result. An item's

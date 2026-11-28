@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text.Json;
+using Microsoft.Extensions.Logging.Abstractions;
 using Twig.Commands;
 using Twig.Core;
 using Twig.Infrastructure.Services;
@@ -9,10 +10,14 @@ namespace Twig.Server;
 
 internal sealed class OwnerCommandEndpoint(Guid boot, string home, UserBenchStore benches,
     IServiceProvider? hostServices = null, CancellationToken stopping = default, bool nativeDesktop = false,
-    Func<Guid, string, CancellationToken, Task<Result<WorkItem>>>? itemReader = null)
+    Func<Guid, string, CancellationToken, Task<Result<WorkItem>>>? itemReader = null,
+    ReviewedFieldEdits? fieldEdits = null)
 {
     private readonly OwnerUpdateCommand updates = new(boot, home, benches, hostServices, stopping, nativeDesktop);
-    internal Task DrainAsync() => updates.DrainAsync();
+    private readonly ReviewedFieldEdits edits = fieldEdits ?? new(
+        (connection, ct) => OwnerFieldEditSource.OpenAsync(home, connection, hostServices, nativeDesktop, ct),
+        hostServices?.GetService<ILogger<ReviewedFieldEdits>>() ?? NullLogger<ReviewedFieldEdits>.Instance, stopping);
+    internal Task DrainAsync() => Task.WhenAll(updates.DrainAsync(), edits.DrainAsync());
     internal async Task<UpdateReply> CanvasUpdate(string[] args, NativeSourceStamp source, string? baseline,
         Func<bool> stillAuthorized, string? frozenText, CancellationToken ct)
     {
@@ -63,6 +68,11 @@ internal sealed class OwnerCommandEndpoint(Guid boot, string home, UserBenchStor
         if (frame.Kind == FrameKind.ItemRead)
         {
             await OwnerItemReadEndpoint.ServeAsync(client, frame.Text, itemReader ?? ReadOwnerItemAsync, token);
+            return;
+        }
+        if (frame.Kind == FrameKind.FieldEdit)
+        {
+            await OwnerFieldEditEndpoint.ServeAsync(client, frame.Text, edits, token);
             return;
         }
         var request = frame.Kind == FrameKind.Invocation ? JsonSerializer.Deserialize(frame.Text, CommandWireJson.Default.CommandInvocation) : null;

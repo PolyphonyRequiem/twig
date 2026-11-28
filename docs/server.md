@@ -70,6 +70,31 @@ An unavailable store returns `503` without queuing an edit; an unreachable
 listener is a transport failure, not a local fallback. When a reply is lost,
 read the definition again before deciding whether to send another write.
 
+### Typed Bench membership
+
+The consuming-server resolver accepts an authenticated actor, the issuing
+authority and Bench ID, and separate workspace exclusions. The owner supplies
+the actor's admitted Core connections and any exact binding for each rule's
+resource scope. A binding is not provider authorization and never falls back
+to another connection. Without a binding, exactly one eligible connection is
+required.
+
+The resolver returns current membership only after every rule has completed and
+definition revision, routing, and access have been rechecked. Membership is a
+set of item keys, not provider payloads. Complete empty membership is success;
+partial provider results never return item keys. The Core adapter uses
+capture-only provider operations, including an exact item-access check before
+release. The resolver also rechecks saved-query access and membership; item
+access alone does not grant access to a saved query.
+
+Definition caching is optional and disabled by default. A consuming owner may
+supply a bounded cache with a current actor-and-definition eligibility policy.
+An outage may then expose the actor's last-known definition and observation
+time, but evaluating it requires an explicit request for its exact revision.
+Successful evaluation remains last-known and requires current provider access.
+Missing or denied definitions never fall back. This typed capability does not
+add an HTTP or Canvas route.
+
 ### Isolated execution-owner qualification (Windows)
 
 `eng\Test-ExecutionOwner.ps1` runs against build outputs, not an installed server.

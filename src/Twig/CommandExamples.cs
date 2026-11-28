@@ -137,7 +137,7 @@ internal static class CommandExamples
         ],
         ["batch"] =
         [
-            "twig batch --state Doing --id 42  Stage a transition for one item",
+            "twig batch --state Doing --id 42  Apply a transition for one item",
             "twig batch --set Priority=1 --ids 42,43  Update an explicit set of items",
         ],
         ["process"] =

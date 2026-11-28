@@ -19,10 +19,17 @@ Requires an explicit positive target and exactly one JSON object source,
 use `--id` for machine output. The Core adapter does not patch unpublished seed aliases.
 
 Actual discovered fields determine supported JSON value conversion.
+Use JSON numbers for numeric fields, booleans for boolean fields, and arrays
+of strings for string-list fields. `null` explicitly clears a field when the
+provider allows it. Omitting a field requests no explicit change to that
+field; provider rules still apply. Compatible string values are also parsed
+according to the field type. For HTML fields,
+Markdown is converted to HTML by default; `--format raw` passes the text
+through unchanged.
 Unknown, duplicate, read-only or invalid values refuse rather than warning and
 continuing. Fields form one Core Batch under observed revision/schema/policy
-evidence. Do not infer universal atomicity across providers: ADO and GitHub
-concurrency guarantees differ.
+evidence. ADO applies the fields in one revision-checked request; GitHub
+observes the current revision but does not guarantee atomic application.
 
 ## Effects
 

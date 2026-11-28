@@ -965,13 +965,13 @@ public sealed class TwigCommands(IServiceProvider services) : TwigCommandsCompat
     }
 
     /// <summary>Batch state transitions, field updates, and notes in a single call.</summary>
-    /// <param name="state">Target state name (e.g. Active, Closed).</param>
+    /// <param name="state">Exact state name from the target work item's type.</param>
     /// <param name="set">Field updates as key=value pairs. Repeatable.</param>
-    /// <param name="note">Comment text to add after the update.</param>
+    /// <param name="note">Comment text. Combining it with field or state changes requires provider support.</param>
     /// <param name="id">Target a specific work item by ID explicitly.</param>
     /// <param name="ids">Comma-separated IDs for multi-item batch (e.g. 1234,5678).</param>
     /// <param name="output">-o, Output format: human, json, minimal.</param>
-    /// <param name="format">Convert --set values before sending. Supported: "markdown".</param>
+    /// <param name="format">HTML text format: "markdown" (default) converts to HTML; "raw" passes text through unchanged.</param>
     [Command("batch")]
     public async Task<int> Batch(string? state = null, string[]? set = null, string? note = null, int? id = null, string? ids = null, string output = OutputFormatterFactory.DefaultFormat, string? format = null, CancellationToken ct = default)
     {
@@ -1011,12 +1011,12 @@ public sealed class TwigCommands(IServiceProvider services) : TwigCommandsCompat
         return MissingCore(output);
     }
 
-    /// <summary>Atomically patch multiple fields on a work item via JSON input.</summary>
+    /// <summary>Apply a typed JSON field object to one work item.</summary>
     /// <param name="json">JSON object with field name → value pairs (e.g., '{"System.Title":"New title"}').</param>
     /// <param name="stdin">Read JSON from standard input instead of --json.</param>
-    /// <param name="format">Convert values before sending. Supported: "markdown" (force-convert all fields), "raw" (pass through unchanged). Default: auto — converts each field individually when its ADO type is HTML.</param>
-    /// <param name="workItemId">Work item ID, positionally; alternatively use --id.</param>
-    /// <param name="id">Work item ID to target; equivalent to the positional form.</param>
+    /// <param name="format">HTML field format: "markdown" (default) converts to HTML; "raw" passes text through unchanged.</param>
+    /// <param name="workItemId">Work item ID, positionally (human output only).</param>
+    /// <param name="id">Work item ID to target; required for machine output.</param>
     /// <param name="output">-o, Output format: human, json, minimal.</param>
     public async Task<int> Patch([Argument] int? workItemId = null, string? json = null, bool stdin = false, string? format = null, int? id = null, string output = OutputFormatterFactory.DefaultFormat, CancellationToken ct = default)
     {

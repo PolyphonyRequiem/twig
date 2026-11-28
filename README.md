@@ -55,22 +55,28 @@ interactive sign-in. Azure CLI is not required.
 
 ### GitHub
 
-Sign in using `gh` first, then bind the exact account to your connection:
+Sign in using `gh auth login` first. In the source tree, `init` with an explicit
+account registers the connection and binds that account locally before
+initializing the worktree:
 
 ```sh
-twig connection add --provider github --host github.com --repository owner/repo
-twig connection bind --provider github --host github.com --repository owner/repo --account my-account
-twig init --provider github --host github.com --repository owner/repo
+twig init --provider github --host github.com --repository owner/repo --account my-account
 twig show 42 --refresh
 ```
+
+Twig uses the named account, not the active `gh` account or ambient tokens.
+This source-tree recipe does not lift the
+[installed execution v2 hold](docs/architecture/cold-cutover-qualification.md).
 
 GitHub support is deliberately narrower than ADO: queries are bounded, writes
 are observed-non-atomic, and external workflow rules are not discovered.
 See [provider differences](docs/getting-started.md#provider-differences).
 
-For a repository that already has `twig.json`, run just `twig init` after registering
-and binding the matching connection on your device. Keep the manifest unchanged:
-it declares provider dimensions, not a contributor's credential or a device-local ID.
+To pre-provision a connection outside a worktree, use
+[`twig connection add` and `twig connection bind`](docs/commands/system/auth-login.md).
+With a matching `twig.json` and pre-provisioned binding, run just `twig init`.
+Keep the manifest unchanged: it declares provider dimensions, not a
+contributor's credential or a device-local ID.
 `twig connection list` lists all registrations through the server, regardless of
 the current directory. Credentials and bindings remain private to the local user.
 

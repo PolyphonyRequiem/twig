@@ -80,10 +80,13 @@ metadata, creates the new store and records its native connection pin. It writes
 only the worktree attachment/registry metadata required by that binding owner;
 it does not materialize profile, primary-scope or claim business state.
 
-For GitHub, register the host/repository with `connection add --provider github`,
-then bind your existing `gh` account with the same dimensions and
-`connection bind --account <account>`. `init` resolves this local binding; an
-explicit `--account` is a fresh-setup override. The bounded credential
+For GitHub, sign in with `gh` separately. During fresh setup, an explicit
+`--account` registers the host/repository and binds the named account on this
+device before creating the workspace. The registration and binding can remain
+if workspace initialization fails. If you omit `--account`, `init` requires
+an existing local binding. To pre-provision it, use
+`connection add --provider github` and `connection bind --account <account>`
+with the same host/repository. The bounded credential
 source runs `gh auth token --hostname <host> --user <account>` with ambient token
 variables removed. The active `gh` account never supplies authority. Init observes
 the native actor and immutable owner/repository IDs, attaches that actual target
@@ -112,7 +115,7 @@ the separate client database, not the native authority.
 | `--provider ado\|github\|twig` | Explicit provider; defaults to ADO, or the existing manifest's declared provider. Never inferred from Git remotes. |
 | `--database` | Explicit named authority for `--provider twig`, or the matching manifest's `nativeDatabase`. Required without a declaration; no default. Creates the named database if absent during fresh init only. |
 | `--host` / `--repository` | Explicit canonical GitHub host and `owner/name`, or matching existing manifest coordinates. |
-| `--account` | Explicit fresh-setup gh account override; normally omitted in favor of the local connection's user binding. |
+| `--account` | Exact signed-in `gh` account to bind to the local GitHub connection during fresh setup. If omitted, use the existing local binding. |
 | `--binding` | Explicit fresh-setup ADO binding override; normally omitted in favor of the local connection's user binding. |
 | `--core-store` | Optional **new absolute file** override. Its parent directory must already exist. Default `.twig/core.db` needs no pre-created `.twig` directory. |
 | `--team` / `--git-project` | Optional ADO plain configuration, without discovery or cache prefill. Existing manifest values must match. |

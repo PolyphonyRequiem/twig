@@ -35,8 +35,11 @@ enrolled identity adds another candidate without changing an initialized workspa
 organization, project and binding ID for each candidate; use the spellings in
 your manifest when binding, even if the same organization has another URL form.
 
-For GitHub, use `connection add --provider github --host github.com --repository owner/repo`,
-then the same dimensions with `connection bind --account <gh-user>`. A GitHub App
+To pre-provision GitHub outside a worktree, use
+`connection add --provider github --host github.com --repository owner/repo`,
+then the same dimensions with `connection bind --account <gh-user>`.
+For fresh worktree setup, [`twig init --account`](../getting-started/init.md)
+can register and bind the named `gh` account in the same command. A GitHub App
 binding instead uses `--identity <oauth-alias> --client-id <public-client-id>`.
 Native connections use `connection add --provider twig --database <name>` and need
 no credential binding. `--default` is no longer a connection-bind option.

@@ -13,15 +13,43 @@ internal interface IBenchDefinitionSource
 }
 
 internal sealed record BenchRoute(Connection Connection, string AdmissionRevision);
-internal sealed record BenchRoutes(Connection? Binding, ImmutableArray<BenchRoute> Eligible);
+internal sealed record BenchRoutes(Connection? Binding, ImmutableArray<BenchRoute> Eligible)
+{
+    internal BenchRouteSelection Select(BenchResource resource)
+    {
+        bool MatchesScope(Connection connection) => connection.Provider.Value == resource.Provider
+            && connection.ResourceScope == resource.Scope;
+        if (Eligible.IsDefault || Eligible.Any(route => route is null
+            || !MatchesScope(route.Connection) || string.IsNullOrWhiteSpace(route.AdmissionRevision)))
+            return new BenchRouteRefusal(BenchFailure.Incomplete);
+        if (Binding is { } binding)
+        {
+            var matches = Eligible.Distinct().Where(route => route.Connection == binding).Take(2).ToArray();
+            return matches is [var bound] ? new SelectedBenchRoute(bound, BenchRoutingMode.ExplicitBinding)
+                : new BenchRouteRefusal(BenchFailure.Denied);
+        }
+        return Eligible.Distinct().Take(2).ToArray() switch
+        {
+            [] => new BenchRouteRefusal(BenchFailure.Unresolved),
+            [var connection] => new SelectedBenchRoute(connection, BenchRoutingMode.SoleEligible),
+            [_, _] => new BenchRouteRefusal(BenchFailure.Ambiguous),
+            _ => throw new InvalidOperationException("Unexpected Bench route count.")
+        };
+    }
+}
+
+internal abstract record BenchRouteSelection;
+internal enum BenchRoutingMode { ExplicitBinding = 1, SoleEligible }
+internal sealed record SelectedBenchRoute(BenchRoute Route, BenchRoutingMode Mode) : BenchRouteSelection;
+internal sealed record BenchRouteRefusal(BenchFailure Reason) : BenchRouteSelection;
 
 internal interface IBenchMembershipProvider
 {
     Task<Result<BenchRoutes>> RoutesAsync(Guid actor, BenchResource resource, CancellationToken ct);
-    Task<Result<bool>> AuthorizeAsync(Guid actor, BenchRoute route, CancellationToken ct);
-    Task<Result<QueryPage>> ReadAsync(Guid actor, BenchRoute route, BenchSelector selector,
+    Task<Result<bool>> AuthorizeAsync(Guid actor, SelectedBenchRoute route, CancellationToken ct);
+    Task<Result<QueryPage>> ReadAsync(Guid actor, SelectedBenchRoute route, BenchSelector selector,
         string? continuation, CancellationToken ct);
-    Task<Result<bool>> ValidateItemsAsync(Guid actor, BenchRoute route, ImmutableArray<ItemKey> keys, CancellationToken ct);
+    Task<Result<bool>> ValidateItemsAsync(Guid actor, SelectedBenchRoute route, ImmutableArray<ItemKey> keys, CancellationToken ct);
 }
 
 internal enum BenchFailure { InvalidRequest = 1, Unresolved, Ambiguous, Denied, NotFound, Unavailable, Incomplete, Changed }
@@ -105,13 +133,13 @@ internal sealed class BenchResolver(IBenchDefinitionSource definitions, IBenchMe
 
         var resources = definition.Content.Rules.Select(rule => rule.Resource).ToHashSet();
         var rules = definition.Content.Rules.Concat(workspaceExclusions.Where(rule => resources.Contains(rule.Resource))).Distinct();
-        var routes = new Dictionary<BenchResource, SelectedRoute>();
+        var routes = new Dictionary<BenchResource, SelectedBenchRoute>();
         foreach (var resource in resources)
         {
             var selection = await SelectAsync(actor, resource, ct);
-            if (selection is RouteRefused failure) return Refuse(failure.Reason);
-            if (selection is not SelectedRoute route) throw new InvalidOperationException("Unknown Bench routing outcome.");
-            var authorized = await provider.AuthorizeAsync(actor, route.Route, ct);
+            if (selection is BenchRouteRefusal failure) return Refuse(failure.Reason);
+            if (selection is not SelectedBenchRoute route) throw new InvalidOperationException("Unknown Bench routing outcome.");
+            var authorized = await provider.AuthorizeAsync(actor, route, ct);
             if (!authorized.IsSuccess || !authorized.Value)
                 return Refuse(authorized.IsSuccess ? BenchFailure.Denied : Failure(authorized.Error));
             routes.Add(resource, route);
@@ -121,10 +149,10 @@ internal sealed class BenchResolver(IBenchDefinitionSource definitions, IBenchMe
         var excluded = new HashSet<ItemKey>();
         var absent = new HashSet<ItemKey>();
         var revisions = new Dictionary<ItemKey, Revision>();
-        var savedQueries = new Dictionary<(BenchRoute Route, BenchSelector Selector), HashSet<ItemKey>>();
+        var savedQueries = new Dictionary<(SelectedBenchRoute Route, BenchSelector Selector), HashSet<ItemKey>>();
         foreach (var rule in rules)
         {
-            var route = routes[rule.Resource].Route;
+            var route = routes[rule.Resource];
             var selected = rule.Effect switch
             {
                 BenchRuleEffect.Include => members,
@@ -133,7 +161,7 @@ internal sealed class BenchResolver(IBenchDefinitionSource definitions, IBenchMe
             };
             var read = await ObserveSelectorAsync(actor, route, rule.Selector, ct);
             if (!read.IsSuccess) return Refuse(Failure(read.Error));
-            if (read.Value.Count == 0 && PinKey(route, rule.Selector) is { } missing)
+            if (read.Value.Count == 0 && PinKey(route.Route, rule.Selector) is { } missing)
             {
                 if (revisions.ContainsKey(missing)) return Refuse(BenchFailure.Incomplete);
                 absent.Add(missing);
@@ -157,26 +185,6 @@ internal sealed class BenchResolver(IBenchDefinitionSource definitions, IBenchMe
             }
         }
 
-        foreach (var ((route, selector), observedKeys) in savedQueries)
-        {
-            var read = await ObserveSelectorAsync(actor, route, selector, ct);
-            if (!read.IsSuccess) return Refuse(Failure(read.Error));
-            if (!observedKeys.SetEquals(read.Value.Keys)) return Refuse(BenchFailure.Changed);
-        }
-
-        foreach (var original in routes.Values)
-        {
-            var keys = revisions.Keys.Where(key => key.BelongsTo(original.Route.Connection)).ToImmutableArray();
-            if (!keys.IsEmpty)
-            {
-                var readable = await provider.ValidateItemsAsync(actor, original.Route, keys, ct);
-                if (!readable.IsSuccess || !readable.Value)
-                    return Refuse(readable.IsSuccess ? BenchFailure.Denied : Failure(readable.Error));
-            }
-            var authorized = await provider.AuthorizeAsync(actor, original.Route, ct);
-            if (!authorized.IsSuccess || !authorized.Value)
-                return Refuse(authorized.IsSuccess ? BenchFailure.Denied : Failure(authorized.Error));
-        }
         var refreshed = await ReadDefinitionAsync(actor, key, ct);
         switch (refreshed)
         {
@@ -193,10 +201,32 @@ internal sealed class BenchResolver(IBenchDefinitionSource definitions, IBenchMe
             default:
                 throw new InvalidOperationException("Unknown Bench definition outcome.");
         }
+
+        // The authority refresh can await I/O while provider access is withdrawn.
+        foreach (var ((route, selector), observedKeys) in savedQueries)
+        {
+            var read = await ObserveSelectorAsync(actor, route, selector, ct);
+            if (!read.IsSuccess) return Refuse(Failure(read.Error));
+            if (!observedKeys.SetEquals(read.Value.Keys)) return Refuse(BenchFailure.Changed);
+        }
+
+        foreach (var original in routes.Values)
+        {
+            var keys = revisions.Keys.Where(key => key.BelongsTo(original.Route.Connection)).ToImmutableArray();
+            if (!keys.IsEmpty)
+            {
+                var readable = await provider.ValidateItemsAsync(actor, original, keys, ct);
+                if (!readable.IsSuccess || !readable.Value)
+                    return Refuse(readable.IsSuccess ? BenchFailure.Denied : Failure(readable.Error));
+            }
+            var authorized = await provider.AuthorizeAsync(actor, original, ct);
+            if (!authorized.IsSuccess || !authorized.Value)
+                return Refuse(authorized.IsSuccess ? BenchFailure.Denied : Failure(authorized.Error));
+        }
         foreach (var (resource, original) in routes)
         {
             var selection = await SelectAsync(actor, resource, ct);
-            if (selection is RouteRefused { Reason: BenchFailure.Denied or BenchFailure.Unavailable } failure)
+            if (selection is BenchRouteRefusal { Reason: BenchFailure.Denied or BenchFailure.Unavailable } failure)
                 return Refuse(failure.Reason);
             if (selection != original) return Refuse(BenchFailure.Changed);
         }
@@ -211,12 +241,12 @@ internal sealed class BenchResolver(IBenchDefinitionSource definitions, IBenchMe
             : new BenchMembership.LastKnown(definition.Revision, lastKnown.ObservedAt, complete);
     }
 
-    private async Task<Result<Dictionary<ItemKey, Revision>>> ObserveSelectorAsync(Guid actor, BenchRoute route,
+    private async Task<Result<Dictionary<ItemKey, Revision>>> ObserveSelectorAsync(Guid actor, SelectedBenchRoute route,
         BenchSelector selector, CancellationToken ct)
     {
         static Result<Dictionary<ItemKey, Revision>> Incomplete() =>
             Result<Dictionary<ItemKey, Revision>>.Fail(ErrorCode.Partial, "The provider did not return a complete selector result.");
-        var pin = PinKey(route, selector);
+        var pin = PinKey(route.Route, selector);
         var items = new Dictionary<ItemKey, Revision>();
         var cursors = new HashSet<string>(StringComparer.Ordinal);
         string? cursor = null;
@@ -232,7 +262,7 @@ internal sealed class BenchResolver(IBenchDefinitionSource definitions, IBenchMe
                 || pin is not null && (!page.Complete || page.Items.Length > 1))
                 return Incomplete();
             foreach (var item in page.Items)
-                if (item is null || !item.Key.BelongsTo(route.Connection) || pin is not null && item.Key != pin
+                if (item is null || !item.Key.BelongsTo(route.Route.Connection) || pin is not null && item.Key != pin
                     || item.Revision is not { } revision || !items.TryAdd(item.Key, revision) || items.Count > MaxObservedKeys)
                     return Incomplete();
             cursor = page.Continuation;
@@ -243,32 +273,10 @@ internal sealed class BenchResolver(IBenchDefinitionSource definitions, IBenchMe
     private static ItemKey? PinKey(BenchRoute route, BenchSelector selector) => selector is BenchSelector.Pin pin
         ? ItemKey.Remote(route.Connection.Provider, route.Connection.ResourceScope, pin.NativeId) : null;
 
-    private abstract record RouteSelection;
-    private sealed record SelectedRoute(BenchRoute Route, bool Explicit) : RouteSelection;
-    private sealed record RouteRefused(BenchFailure Reason) : RouteSelection;
-
-    private async Task<RouteSelection> SelectAsync(Guid actor, BenchResource resource, CancellationToken ct)
+    private async Task<BenchRouteSelection> SelectAsync(Guid actor, BenchResource resource, CancellationToken ct)
     {
         var result = await provider.RoutesAsync(actor, resource, ct);
-        if (!result.IsSuccess) return new RouteRefused(Failure(result.Error));
-        var routes = result.Value;
-        bool MatchesScope(Connection connection) => connection.Provider.Value == resource.Provider
-            && connection.ResourceScope == resource.Scope;
-        if (routes.Eligible.IsDefault || routes.Eligible.Any(route => route is null
-            || !MatchesScope(route.Connection) || string.IsNullOrWhiteSpace(route.AdmissionRevision)))
-            return new RouteRefused(BenchFailure.Incomplete);
-        if (routes.Binding is { } binding)
-        {
-            var matches = routes.Eligible.Distinct().Where(route => route.Connection == binding).Take(2).ToArray();
-            return matches is [var bound] ? new SelectedRoute(bound, true) : new RouteRefused(BenchFailure.Denied);
-        }
-        return routes.Eligible.Distinct().Take(2).ToArray() switch
-        {
-            [] => new RouteRefused(BenchFailure.Unresolved),
-            [var connection] => new SelectedRoute(connection, false),
-            [_, _] => new RouteRefused(BenchFailure.Ambiguous),
-            _ => throw new InvalidOperationException("Unexpected Bench route count.")
-        };
+        return result.IsSuccess ? result.Value.Select(resource) : new BenchRouteRefusal(Failure(result.Error));
     }
 
     private static bool Matches(BenchDefinition definition, BenchKey key) =>

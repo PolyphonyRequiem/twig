@@ -19,17 +19,14 @@ internal sealed class CoreBenchMembershipProvider(
 {
     public async Task<Result<BenchRoutes>> RoutesAsync(Guid actor, BenchResource resource, CancellationToken ct)
     {
-        var admissions = await admit(actor, resource, ct);
-        if (!admissions.IsSuccess) return Result<BenchRoutes>.Fail(admissions.Error);
-        if (admissions.Value.Eligible.IsDefault || admissions.Value.Eligible.Any(candidate => candidate is null))
-            return Result<BenchRoutes>.Fail(ErrorCode.Partial, "The actor's provider admissions are incomplete.");
-        return Result<BenchRoutes>.Ok(new(admissions.Value.Binding, admissions.Value.Eligible.Select(c => c.Route).ToImmutableArray()));
+        var admissions = await ReadAdmissionsAsync(actor, resource, ct);
+        return admissions.IsSuccess ? Result<BenchRoutes>.Ok(Routes(admissions.Value)) : Result<BenchRoutes>.Fail(admissions.Error);
     }
 
-    public Task<Result<bool>> AuthorizeAsync(Guid actor, BenchRoute route, CancellationToken ct) =>
+    public Task<Result<bool>> AuthorizeAsync(Guid actor, SelectedBenchRoute route, CancellationToken ct) =>
         WithWorkspaceAsync(actor, route, workspace => workspace.ValidateReadAccessAsync(ct), ct);
 
-    public Task<Result<QueryPage>> ReadAsync(Guid actor, BenchRoute route, BenchSelector selector,
+    public Task<Result<QueryPage>> ReadAsync(Guid actor, SelectedBenchRoute route, BenchSelector selector,
         string? continuation, CancellationToken ct) =>
         WithWorkspaceAsync(actor, route, async workspace =>
         {
@@ -38,7 +35,8 @@ internal sealed class CoreBenchMembershipProvider(
                 case BenchSelector.All:
                     return await workspace.ObserveQueryPageAsync(new(QueryKind.All), continuation, ct);
                 case BenchSelector.Pin pin when continuation is null:
-                    var key = ItemKey.Remote(route.Connection.Provider, route.Connection.ResourceScope, pin.NativeId);
+                    var connection = route.Route.Connection;
+                    var key = ItemKey.Remote(connection.Provider, connection.ResourceScope, pin.NativeId);
                     var page = await workspace.ObserveItemsAsync([key], ct);
                     // A generic 404 does not distinguish an absent item from a hidden item.
                     return !page.IsSuccess && page.Error.Code == ErrorCode.NotFound
@@ -55,31 +53,25 @@ internal sealed class CoreBenchMembershipProvider(
             }
         }, ct);
 
-    public Task<Result<bool>> ValidateItemsAsync(Guid actor, BenchRoute route, ImmutableArray<ItemKey> keys, CancellationToken ct) =>
-        WithWorkspaceAsync(actor, route, async workspace =>
+    public async Task<Result<bool>> ValidateItemsAsync(Guid actor, SelectedBenchRoute route, ImmutableArray<ItemKey> keys, CancellationToken ct)
+    {
+        foreach (var batch in keys.Chunk(100))
         {
-            foreach (var batch in keys.Chunk(100))
-            {
-                var read = await workspace.ObserveItemsAsync([.. batch], ct);
-                if (!read.IsSuccess) return Result<bool>.Fail(read.Error);
-                if (!read.Value.Complete || read.Value.Continuation is not null
-                    || read.Value.Items.Length != batch.Length || !batch.ToHashSet().SetEquals(read.Value.Items.Select(i => i.Key)))
-                    return Result<bool>.Fail(ErrorCode.Partial, "The provider did not revalidate the exact items.");
-            }
-            return Result<bool>.Ok(true);
-        }, ct);
+            var read = await WithWorkspaceAsync(actor, route, workspace => workspace.ObserveItemsAsync([.. batch], ct), ct);
+            if (!read.IsSuccess) return Result<bool>.Fail(read.Error);
+            if (!read.Value.Complete || read.Value.Continuation is not null
+                || read.Value.Items.Length != batch.Length || !batch.ToHashSet().SetEquals(read.Value.Items.Select(i => i.Key)))
+                return Result<bool>.Fail(ErrorCode.Partial, "The provider did not revalidate the exact items.");
+        }
+        return Result<bool>.Ok(true);
+    }
 
-    private async Task<Result<T>> WithWorkspaceAsync<T>(Guid actor, BenchRoute route,
+    private async Task<Result<T>> WithWorkspaceAsync<T>(Guid actor, SelectedBenchRoute route,
         Func<CoreWorkspace, Task<Result<T>>> operation, CancellationToken ct)
     {
-        var connection = route.Connection;
-        var admissions = await admit(actor, new(connection.Provider.Value, connection.ResourceScope), ct);
-        if (!admissions.IsSuccess) return Result<T>.Fail(admissions.Error);
-        if (admissions.Value.Eligible.IsDefault || admissions.Value.Eligible.Any(candidate => candidate is null))
-            return Result<T>.Fail(ErrorCode.Partial, "The actor's provider admissions are incomplete.");
-        var matches = admissions.Value.Eligible.Where(candidate => candidate.Route == route).Distinct().Take(2).ToArray();
-        if (matches is not [var allowed])
-            return Result<T>.Fail(ErrorCode.PolicyViolation, "The actor's exact provider admission is unavailable.");
+        var selected = await AdmitSelectedAsync(actor, route, ct);
+        if (!selected.IsSuccess) return Result<T>.Fail(selected.Error);
+        var allowed = selected.Value;
         try
         {
             var opened = await allowed.Factory.OpenAsync(ct, allowed.Source.StoreInstance);
@@ -90,6 +82,12 @@ internal sealed class CoreBenchMembershipProvider(
             var current = await allowed.Factory.AdmitSourceAsync(handle, ct);
             if (!current.IsSuccess) return Result<T>.Fail(current.Error);
             if (!current.Value) return Result<T>.Fail(ErrorCode.PolicyViolation, "The exact provider authority is no longer admitted.");
+            // Opening and admitting the workspace can await I/O. Recheck the selection at dispatch.
+            var stillSelected = await AdmitSelectedAsync(actor, route, ct);
+            if (!stillSelected.IsSuccess) return Result<T>.Fail(stillSelected.Error);
+            if (stillSelected.Value.Source != handle.Source)
+                return Result<T>.Fail(ErrorCode.Conflict, "The exact admitted provider authority changed.");
+            ct.ThrowIfCancellationRequested();
             return await operation(handle.Workspace);
         }
         catch (ConnectionBindingResolutionException)
@@ -101,6 +99,35 @@ internal sealed class CoreBenchMembershipProvider(
             return Result<T>.Fail(ErrorCode.StorageUnavailable, "The admitted provider workspace is unavailable.");
         }
     }
+
+    private async Task<Result<CoreBenchConnection>> AdmitSelectedAsync(Guid actor, SelectedBenchRoute expected, CancellationToken ct)
+    {
+        var connection = expected.Route.Connection;
+        var resource = new BenchResource(connection.Provider.Value, connection.ResourceScope);
+        var admissions = await ReadAdmissionsAsync(actor, resource, ct);
+        if (!admissions.IsSuccess) return Result<CoreBenchConnection>.Fail(admissions.Error);
+        var selection = Routes(admissions.Value).Select(resource);
+        if (selection is BenchRouteRefusal { Reason: BenchFailure.Denied })
+            return Result<CoreBenchConnection>.Fail(ErrorCode.PolicyViolation, "The actor's bound provider admission was denied.");
+        if (selection is BenchRouteRefusal { Reason: BenchFailure.Incomplete })
+            return Result<CoreBenchConnection>.Fail(ErrorCode.Partial, "The actor's provider admissions are incomplete.");
+        if (selection != expected)
+            return Result<CoreBenchConnection>.Fail(ErrorCode.Conflict, "The actor's selected provider route changed.");
+        var matches = admissions.Value.Eligible.Where(candidate => candidate.Route == expected.Route).Distinct().Take(2).ToArray();
+        return matches is [var allowed] ? Result<CoreBenchConnection>.Ok(allowed)
+            : Result<CoreBenchConnection>.Fail(ErrorCode.PolicyViolation, "The actor's exact provider admission is unavailable.");
+    }
+
+    private async Task<Result<CoreBenchAdmissions>> ReadAdmissionsAsync(Guid actor, BenchResource resource, CancellationToken ct)
+    {
+        var admissions = await admit(actor, resource, ct);
+        return admissions.IsSuccess && (admissions.Value.Eligible.IsDefault || admissions.Value.Eligible.Any(candidate => candidate is null))
+            ? Result<CoreBenchAdmissions>.Fail(ErrorCode.Partial, "The actor's provider admissions are incomplete.")
+            : admissions;
+    }
+
+    private static BenchRoutes Routes(CoreBenchAdmissions admissions) =>
+        new(admissions.Binding, admissions.Eligible.Select(candidate => candidate.Route).ToImmutableArray());
 }
 
 internal sealed class LocalBenchDefinitionSource(BenchDefinitionStore store) : IBenchDefinitionSource

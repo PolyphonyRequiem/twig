@@ -90,10 +90,11 @@ required.
 The resolver returns current membership only after every rule has completed and
 definition revision, routing, and access have been rechecked. Membership is a
 set of item keys, not provider payloads. Complete empty membership is success;
-partial provider results never return item keys. The Core adapter uses
-capture-only provider operations, including an exact item-access check before
-release. The resolver also rechecks saved-query access and membership; item
-access alone does not grant access to a saved query.
+partial provider results never return item keys. Before dispatching each
+capture-only provider read, the Core adapter verifies the same binding or sole
+eligible route still applies. After refreshing the definition, the resolver
+revalidates exact item access and saved-query access and membership; item access
+alone does not grant access to a saved query.
 
 Definition caching is optional and disabled by default. A consuming owner may
 supply a bounded cache with a current actor-and-definition eligibility policy.

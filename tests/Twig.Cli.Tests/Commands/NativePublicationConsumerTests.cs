@@ -568,7 +568,15 @@ public sealed partial class NativePublicationConsumerTests : IAsyncLifetime
                 list.RootElement.GetProperty("totalTypes").GetInt32().ShouldBe(1);
                 list.RootElement.GetProperty("types")[0].GetProperty("typeName").GetString().ShouldBe("Fixture.Task");
             }
+            var beforeDetail = _transport.TotalRequests;
+            Run("process", "Fixture.Task", "-o", "json").ShouldBe(0, stderr.ToString());
+            var overview = stdout.ToString();
+            var afterDetail = _transport.TotalRequests;
+            afterDetail.ShouldBeGreaterThan(beforeDetail, "the overview reads provider metadata without --refresh");
             Run("process", "Fixture.Task", "--refresh", "-o", "json").ShouldBe(0, stderr.ToString());
+            stdout.ToString().ShouldBe(overview, "--refresh is a compatibility flag, not a different projection");
+            (_transport.TotalRequests - afterDetail).ShouldBe(afterDetail - beforeDetail,
+                "--refresh does not add provider requests");
             using (var detail = JsonDocument.Parse(stdout.ToString()))
             {
                 detail.RootElement.GetProperty("states").GetArrayLength().ShouldBe(3);

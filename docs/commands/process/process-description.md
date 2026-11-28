@@ -16,7 +16,12 @@ twig process description <type> -o json --sections fields --fields <reference>
 
 ## Behavior
 
-Reports `descriptorVersion: "core-schema-1"`, the provider-discovered scope,
+Use [`process`](process.md) to discover type references and
+[`process <type>`](process-type.md) for an overview of one type. Use
+`process description -o json` when automation needs a versioned projection of
+the same schema.
+
+The description reports `descriptorVersion: "core-schema-1"`, the provider-discovered scope,
 schema fingerprint, types and `knownGaps`. Full JSON is the complete **Core**
 projection, not the former complete ADO process/form descriptor.
 Layout, display colors/names, categories/behavior and external automation are

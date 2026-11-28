@@ -21,7 +21,7 @@ The [getting-started guide](../getting-started.md) covers provider setup.
 
 | Task | Commands and effects |
 | --- | --- |
-| [Control the server](system/server.md) | `server start` starts or reuses the selected instance; `server status` observes without starting; `server stop` explicitly shuts it down |
+| [Control the server](system/server.md) | `server status` and `server endpoint` inspect only; `server start` and `server stop` are held for the installed candidate |
 | [Initialize](getting-started/README.md) | `init` creates fresh local state |
 | [Read and find](context/README.md) | `show`, `show-batch` are cached by default; `show --refresh` and `query` can perform provider reads |
 | [View a hierarchy](views/README.md) | Targeted `tree` / `show --tree`; not GitHub-qualified |

@@ -162,9 +162,31 @@ public sealed class BuildFixture
 public sealed class HelpEntrypointTests
 {
     [Theory]
+    [InlineData("--help", "--local")]
+    [InlineData("-h", "--local")]
+    [InlineData("--help", "--review 11111111-1111-1111-1111-111111111111 --prepare")]
+    public void FixtureUpdateDoesNotTreatItsFieldValueAsHelp(string value, string mode)
+    {
+        var root = Directory.CreateTempSubdirectory("twig-update-help-");
+        try
+        {
+            var (stdout, stderr, exitCode, exited) =
+                RunTwig(root.FullName, $"update System.Title {value} --id 42 {mode} -o json", fixtureSelected: true);
+            exited.ShouldBeTrue();
+            exitCode.ShouldBe(1, $"{stdout}\n{stderr}");
+            stdout.ShouldBeEmpty();
+            stderr.ShouldContain("Invalid owner fixture selection.");
+            root.EnumerateFileSystemInfos().ShouldBeEmpty();
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Theory]
     [InlineData("--help", "Offline syntax catalog")]
     [InlineData("--help-all", "Generated command syntax:")]
     [InlineData("update --help", "Usage: update")]
+    [InlineData("update -h", "Usage: update")]
+    [InlineData("update System.Title --help --id 42 --local -h", "Usage: update")]
     [InlineData("seed new --help", "Usage: seed new")]
     [InlineData("server start --help", "Installed start and stop are held")]
     public void HelpIsOfflineWithOrWithoutAFixtureSelection(string arguments, string expected)
@@ -172,22 +194,9 @@ public sealed class HelpEntrypointTests
         var root = Directory.CreateTempSubdirectory("twig-help-");
         try
         {
-            var testOutput = new DirectoryInfo(AppContext.BaseDirectory);
-            var cli = Path.Combine(BuildFixture.FindRepoRoot(), "src", "Twig", "bin",
-                testOutput.Parent!.Name, testOutput.Name, "twig.dll");
-
             string RunHelp(bool fixtureSelected)
             {
-                var (stdout, stderr, exitCode, exited) = BuildFixture.RunProcess(
-                    "dotnet", $"\"{cli}\" {arguments}", timeoutMinutes: 1,
-                    workingDirectory: root.FullName, configure: start =>
-                    {
-                        start.Environment["TWIG_USER_HOME"] = Path.Combine(root.FullName, "home");
-                        start.Environment["TWIG_SERVER_INSTALL_ROOT"] = Path.Combine(root.FullName, "install");
-                        start.Environment.Remove("TWIG_TELEMETRY_ENDPOINT");
-                        start.Environment.Remove("TWIG_OWNER_FIXTURE_ID");
-                        if (fixtureSelected) start.Environment["TWIG_OWNER_FIXTURE_ID"] = "invalid-fixture-selection";
-                    });
+                var (stdout, stderr, exitCode, exited) = RunTwig(root.FullName, arguments, fixtureSelected);
                 exited.ShouldBeTrue();
                 exitCode.ShouldBe(0, stderr);
                 stderr.ShouldBeEmpty();
@@ -206,6 +215,24 @@ public sealed class HelpEntrypointTests
             root.EnumerateFileSystemInfos().ShouldBeEmpty();
         }
         finally { root.Delete(recursive: true); }
+    }
+
+    private static (string Stdout, string Stderr, int ExitCode, bool Exited) RunTwig(
+        string root, string arguments, bool fixtureSelected)
+    {
+        var testOutput = new DirectoryInfo(AppContext.BaseDirectory);
+        var cli = Path.Combine(BuildFixture.FindRepoRoot(), "src", "Twig", "bin",
+            testOutput.Parent!.Name, testOutput.Name, "twig.dll");
+
+        return BuildFixture.RunProcess("dotnet", $"\"{cli}\" {arguments}", timeoutMinutes: 1,
+            workingDirectory: root, configure: start =>
+            {
+                start.Environment["TWIG_USER_HOME"] = Path.Combine(root, "home");
+                start.Environment["TWIG_SERVER_INSTALL_ROOT"] = Path.Combine(root, "install");
+                start.Environment.Remove("TWIG_TELEMETRY_ENDPOINT");
+                start.Environment.Remove("TWIG_OWNER_FIXTURE_ID");
+                if (fixtureSelected) start.Environment["TWIG_OWNER_FIXTURE_ID"] = "invalid-fixture-selection";
+            });
     }
 }
 

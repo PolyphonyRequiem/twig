@@ -86,7 +86,7 @@ if (args is ["server", ..])
 }
 
 if (args is ["update" or "seed", ..] or ["plan", "observe" or "continue" or "abandon-unadmitted", ..]
-    && !ProgressiveHelp.IsHelpRequest(args)
+    && (!ProgressiveHelp.IsHelpRequest(args) || HasFixtureUpdateHelpLiteral(args))
     && Environment.GetEnvironmentVariable("TWIG_OWNER_FIXTURE_ID") is not null)
 {
     Environment.ExitCode = await Twig.ServerCommandClient.ExecuteAsync(args);
@@ -205,6 +205,15 @@ if (Environment.GetEnvironmentVariable("TWIG_OWNER_FIXTURE_ID") is null)
     return;
 }
 Environment.ExitCode = await Twig.ServerCommandClient.ExecuteAsync(invocationArguments);
+
+static bool HasFixtureUpdateHelpLiteral(string[] args)
+{
+    // Match the owner update shapes that consume this token as a field value.
+    if (args is [.., "-o", "json"]) args = args[..^2];
+    return args is ["update", _, "--help" or "-h", "--id", _, "--local"]
+        || args is ["update", _, "--help" or "-h", "--id", _, "--review", _, .. var tail]
+        && tail is [] or ["--prepare"];
+}
 
 
 /// <summary>

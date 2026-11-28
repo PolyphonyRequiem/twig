@@ -19,6 +19,14 @@ independently versioned releases live in this repository. The optional
 [twig-bench-canvas](https://github.com/PolyphonyRequiem/twig-bench-canvas) package
 owns presentation assets and licenses, not the server or its durable authority.
 
+On the Windows HTTPS endpoint, `--canvas-root <verified installation root>`
+selects the optional package served at `/canvas` and its static asset routes.
+Without that selection, Twig's API still runs and does not serve loose UI files.
+The page and assets use the existing Windows-owner HTTPS policy, with no
+credential in the URL. Loading the page does not grant access to data: the
+existing scoped API checks still apply. The independent Canvas host remains in
+place pending live Copilot qualification.
+
 The server serves same-machine Benches, native item reads, local draft/Plan
 workflows, and human-only Canvas Save/Apply on Windows x64. Linux x64 supports the
 headless command host only; there is no HTTP listener or Canvas fallback.

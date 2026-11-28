@@ -630,7 +630,8 @@ public static partial class NativeBenchHost
         var root = options.WebRoot ?? Path.Combine(AppContext.BaseDirectory, "wwwroot");
         foreach (var route in new[] { "/", "/canvas", "/app.js", "/style.css", "/view-model.js", "/item-detail.js", "/assignee-profiles.js", "/item-editor.js", "/editor-drafts.js", "/connection-setup.js",
             "/vendor/purify.es.mjs", "/vendor/marked.esm.js", "/icons.css" })
-            app.MapMethods(route, ["GET", "HEAD"], async (HttpContext context) =>
+        {
+            var assetRoute = app.MapMethods(route, ["GET", "HEAD"], async (HttpContext context) =>
             {
                 var name = route is "/" or "/canvas" ? "native-index.html"
                     : route == "/app.js" ? "native-app.js" : route.TrimStart('/').Replace('/', Path.DirectorySeparatorChar);
@@ -663,7 +664,7 @@ public static partial class NativeBenchHost
                     return;
                 }
                 var file = Path.Combine(root, name);
-                if (!File.Exists(file))
+                if (options.WindowsSignIn || !File.Exists(file))
                 {
                     await Write(context, new Failure("CanvasNotInstalled", "Install a compatible Twig canvas separately, or use the server API."), 404);
                     return;
@@ -674,6 +675,8 @@ public static partial class NativeBenchHost
                 string ContentType() => route.EndsWith(".js", StringComparison.Ordinal) || route.EndsWith(".mjs", StringComparison.Ordinal)
                     ? "text/javascript" : route.EndsWith(".css", StringComparison.Ordinal) ? "text/css" : "text/html";
             });
+            if (options.WindowsSignIn) assetRoute.RequireAuthorization("WindowsOwner");
+        }
         return app;
 
         async Task<NativeAadEnrollment[]> ReadAccounts(CancellationToken ct)

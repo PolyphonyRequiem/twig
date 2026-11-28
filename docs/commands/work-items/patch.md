@@ -21,8 +21,9 @@ use `--id` for machine output. The Core adapter does not patch unpublished seed 
 Actual discovered fields determine supported JSON value conversion.
 Use JSON numbers for numeric fields, booleans for boolean fields, and arrays
 of strings for string-list fields. `null` explicitly clears a field when the
-provider allows it; omit a field to leave it untouched. Compatible string
-values are also parsed according to the field type. For HTML fields,
+provider allows it. Omitting a field requests no explicit change to that
+field; provider rules still apply. Compatible string values are also parsed
+according to the field type. For HTML fields,
 Markdown is converted to HTML by default; `--format raw` passes the text
 through unchanged.
 Unknown, duplicate, read-only or invalid values refuse rather than warning and

@@ -19,10 +19,10 @@ Requires explicit positive `--id` or `--ids` and at least one effect.
 `--ids` accepts comma-separated IDs. Repeated IDs run once, in first-occurrence
 order.
 `--set` is repeatable. Field references and values are validated against the
-actual target type. For example, a string-list field takes a JSON array of
-strings as its `--set` value. Use [`patch`](patch.md) when you need to supply an
-explicit JSON `null`. `--state` names an exact unambiguous discovered state;
-batch does not prefix-resolve or chain intermediate transitions.
+actual target type. For a single-target update with JSON values such as a
+string list or explicit `null`, use [`patch`](patch.md). `--state` names an
+exact unambiguous discovered state; batch does not prefix-resolve or chain
+intermediate transitions.
 
 State and coupled required fields ride in the same operation. Core prepares
 and applies one ordered plan under current native/schema/policy evidence.

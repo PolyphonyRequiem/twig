@@ -48,7 +48,7 @@ var port = 0;
 string? lifecycle = null;
 var mcp = false;
 string? certificateThumbprint = null;
-var canvasRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Twig", "Canvas");
+string? canvasRoot = null;
 for (var index = 0; index < args.Length; index++)
 {
     switch (args[index])
@@ -88,7 +88,7 @@ if (certificateThumbprint is null || port is 0 or 443 || !OperatingSystem.IsWind
     return;
 }
 if (!Path.IsPathFullyQualified(data)) throw new ArgumentException("An absolute private per-user data directory is required.");
-if (!Path.IsPathFullyQualified(canvasRoot))
+if (canvasRoot is not null && !Path.IsPathFullyQualified(canvasRoot))
     throw new ArgumentException("The canvas installation root must be an absolute same-machine path; it need not be installed.");
 X509Certificate2 certificate;
 try { certificate = LocalCertificate(certificateThumbprint); }

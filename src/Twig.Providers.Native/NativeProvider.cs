@@ -178,18 +178,29 @@ public sealed class NativeProvider(NativeAuthority authority, IStore store) : IP
 
     Task<Result<Receipt>> IOriginalUpdateProvider.ObserveDispatchedFieldEditAsync(
         Plan plan, Guid attempt, OriginalDispatch request, CancellationToken ct)
+        => ObserveDispatchedAsync(plan, attempt, request, OpKind.Batch, ct);
+
+    Task<Result<Receipt>> IOriginalUpdateProvider.ObserveDispatchedCreateAsync(
+        Plan plan, Guid attempt, OriginalDispatch request, CancellationToken ct)
+        => ObserveDispatchedAsync(plan, attempt, request, OpKind.Create, ct);
+
+    private Task<Result<Receipt>> ObserveDispatchedAsync(
+        Plan plan, Guid attempt, OriginalDispatch request, OpKind kind, CancellationToken ct)
         => Guard(plan.Connection, async () =>
         {
             var row = Row(await Snapshot(ct), plan, 0);
-            if (row.Attempt != attempt || plan.Operations is not [{ Kind: OpKind.Batch }]
+            if (row.Attempt != attempt || plan.Operations is not [var operation] || operation.Kind != kind
                 || request != new OriginalDispatch("authority-update", Connection.Destination,
                     plan.Digest, Connection.IdentityRef, Connection.ResourceScope))
-                throw new NativeFailure(ErrorCode.Conflict, "The original native field edit could not be correlated.");
-            if (row.Status != OpStatus.Applying) return row.Receipts[^1];
+                throw new NativeFailure(ErrorCode.Conflict, "The original native effect could not be correlated.");
+            if (row.Status != OpStatus.Applying && kind != OpKind.Create) return row.Receipts[^1];
             var original = await authority.Recover(plan, 0, attempt, ct);
             if (original is null)
                 throw new NativeFailure(ErrorCode.Indeterminate, "No attributable authority receipt was found; no replay.");
-            return await Persist(plan, original, null);
+            if (row.Status == OpStatus.Applying) return await Persist(plan, original, null);
+            if (row.Receipts.IsEmpty || !Same(row.Receipts[0], original))
+                throw new NativeFailure(ErrorCode.Conflict, "Contradictory original native creation proof.");
+            return row.Receipts[^1];
         });
 
     public Task<Result<Receipt>> RecoverAsync(Plan plan, int operation, CancellationToken ct = default)

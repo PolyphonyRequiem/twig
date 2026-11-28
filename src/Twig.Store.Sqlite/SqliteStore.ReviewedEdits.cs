@@ -106,7 +106,12 @@ public sealed partial class SqliteStore
             return Result<bool>.Ok(await command.ExecuteNonQueryAsync(ct) == 1);
         }, write: true, ct);
 
-    private async Task<Result<T>> WithReviewedEditAsync<T>(Guid handle,
+    private Task<Result<T>> WithReviewedEditAsync<T>(Guid handle,
+        Func<SqliteCommand, SqliteConnection, SqliteTransaction, Task<Result<T>>> action, bool write, CancellationToken ct)
+        => WithSubmissionAsync(handle, ReviewedEditsSchema,
+            "The original reviewed field edit store could not be read or changed.", action, write, ct);
+
+    private async Task<Result<T>> WithSubmissionAsync<T>(Guid handle, string schema, string storageError,
         Func<SqliteCommand, SqliteConnection, SqliteTransaction, Task<Result<T>>> action, bool write, CancellationToken ct)
     {
         try
@@ -116,7 +121,7 @@ public sealed partial class SqliteStore
             if (write) await Execute(db, null, "PRAGMA synchronous=FULL;", ct);
             using var transaction = db.BeginTransaction(deferred: !write);
             await CheckFormat(db, transaction, ct);
-            if (write) await Execute(db, transaction, ReviewedEditsSchema, ct);
+            if (write) await Execute(db, transaction, schema, ct);
             await using var command = db.CreateCommand();
             command.Transaction = transaction;
             command.Parameters.AddWithValue("$handle", handle.ToString("D"));
@@ -127,7 +132,7 @@ public sealed partial class SqliteStore
         }
         catch (Exception ex) when (IsStorageFailure(ex))
         {
-            return Result<T>.Fail(ErrorCode.StorageUnavailable, "The original reviewed field edit store could not be read or changed.");
+            return Result<T>.Fail(ErrorCode.StorageUnavailable, storageError);
         }
     }
 }

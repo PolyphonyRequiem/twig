@@ -24,7 +24,7 @@ internal sealed record FieldEditDefinition(string Authority, string Actor, strin
     AllowDuplicateProperties = false, RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true)]
 [JsonSerializable(typeof(FieldEditDefinition))]
 [JsonSerializable(typeof(PlanData))]
-[JsonSerializable(typeof(FieldEditDispatch))]
+[JsonSerializable(typeof(SubmissionDispatch))]
 internal sealed partial class ReviewedEditStorageJson : JsonSerializerContext;
 
 internal sealed class ReviewedEditSource(CoreWorkspace workspace, NativeSourceStamp stamp, SqliteStore store,
@@ -133,7 +133,7 @@ internal sealed class ReviewedFieldEdits(
                 || plan.Operations is not [{ Kind: OpKind.Batch } attempted] || attempted.Item != requestedEdit.Item
                 || !attempted.Fields.Equals(requestedEdit.Fields))
                 return Result<ObservedFieldEdit>.Fail(ErrorCode.Indeterminate, "The original field edit could not be correlated.");
-            var dispatch = row.Dispatch is null ? null : Deserialize(row.Dispatch, Json.FieldEditDispatch);
+            var dispatch = row.Dispatch is null ? null : Deserialize(row.Dispatch, Json.SubmissionDispatch);
             var evidence = await source.Workspace.ObserveReviewedEffectAsync(plan, handle, dispatch, ct);
             if (!evidence.IsSuccess) return Result<ObservedFieldEdit>.Fail(evidence.Error);
             effect = evidence.Value;
@@ -267,11 +267,11 @@ internal sealed class ReviewedFieldEdits(
 
     private sealed class Dispatch(ReviewedEditSource source, Guid handle, ItemKey key, string capture) : IReviewedEditDispatch
     {
-        public async Task OpenAsync(FieldEditDispatch evidence, CancellationToken ct)
+        public async Task OpenAsync(SubmissionDispatch evidence, CancellationToken ct)
         {
             var opened = await source.Store.OpenFieldDispatchAsync(source.Stamp.Connection, handle, key,
                 draft => source.Workspace.OwnerCapture(draft) == capture,
-                JsonSerializer.Serialize(evidence, Json.FieldEditDispatch), ct);
+                JsonSerializer.Serialize(evidence, Json.SubmissionDispatch), ct);
             if (!opened.IsSuccess || !opened.Value)
                 throw new IOException("The original dispatch barrier was not opened.");
         }

@@ -52,7 +52,7 @@ internal sealed partial class CoreWorkspace
             new FieldEditBarrier(dispatch), admitCapture: null);
 
     internal async Task<Result<OriginalFieldEffect>> ObserveReviewedEffectAsync(Plan plan, Guid attempt,
-        FieldEditDispatch? dispatch, CancellationToken ct)
+        SubmissionDispatch? dispatch, CancellationToken ct)
     {
         var snapshot = await SnapshotAsync(ct);
         if (!snapshot.IsSuccess) return Result<OriginalFieldEffect>.Fail(snapshot.Error);
@@ -67,7 +67,7 @@ internal sealed partial class CoreWorkspace
         if (row.Status == OpStatus.Applying && provider is IOriginalUpdateProvider qualified)
         {
             var evidence = await qualified.ObserveDispatchedFieldEditAsync(plan, attempt,
-                new(dispatch.Method, dispatch.Target, dispatch.PayloadHash, dispatch.Actor, dispatch.Context), ct);
+                dispatch.ToCore(), ct);
             if (!evidence.IsSuccess && evidence.Error.Code == ErrorCode.PolicyViolation)
                 return Result<OriginalFieldEffect>.Fail(evidence.Error);
             return Result<OriginalFieldEffect>.Ok(evidence.IsSuccess ? Classify(evidence.Value) : OriginalFieldEffect.Uncertain);
@@ -89,7 +89,7 @@ internal sealed partial class CoreWorkspace
     private sealed class FieldEditBarrier(IReviewedEditDispatch dispatch) : IOriginalUpdateBarrier
     {
         public Task OpenAsync(Plan plan, Guid attempt, OriginalDispatch request, CancellationToken ct)
-            => dispatch.OpenAsync(new(request.Method, request.Target, request.PayloadHash, request.Actor, request.Context), ct);
+            => dispatch.OpenAsync(SubmissionDispatch.From(request), ct);
 
         public Task WitnessCreateAsync(Plan plan, Guid attempt, OriginalResponse response, CancellationToken ct)
             => throw new InvalidOperationException("The reviewed field edit cannot create an item.");
@@ -98,9 +98,16 @@ internal sealed partial class CoreWorkspace
 
 internal interface IReviewedEditDispatch
 {
-    Task OpenAsync(FieldEditDispatch evidence, CancellationToken ct);
+    Task OpenAsync(SubmissionDispatch evidence, CancellationToken ct);
 }
 
-internal sealed record FieldEditDispatch(string Method, string Target, string PayloadHash, string Actor, string Context);
+internal sealed record SubmissionDispatch(string Method, string Target, string PayloadHash, string Actor, string Context)
+{
+    internal static SubmissionDispatch From(OriginalDispatch request)
+        => new(request.Method, request.Target, request.PayloadHash, request.Actor, request.Context);
+
+    internal OriginalDispatch ToCore(string? responseHash = null)
+        => new(Method, Target, PayloadHash, Actor, Context, responseHash);
+}
 
 internal enum OriginalFieldEffect { NotDispatched, ReviewRequired, Acknowledged, Rejected, Uncertain }

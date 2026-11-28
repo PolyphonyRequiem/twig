@@ -800,13 +800,18 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
     }
 
     internal async Task<Result<CoreDraftPreview>> PreviewDraftAsync(ItemKey key, CancellationToken ct,
-        IEnumerable<Op>? precedingCreates = null, CorePlanReviewCapture? review = null, bool seedPublication = false)
+        IEnumerable<Op>? precedingCreates = null, CorePlanReviewCapture? review = null, bool seedPublication = false,
+        Guid? seedSubmission = null)
     {
         using var operation = ConnectionOperationGate.Acquire(worktreeRoot, exclusive: true);
         var read = await SnapshotAsync(ct).ConfigureAwait(false);
         if (!read.IsSuccess) return Result<CoreDraftPreview>.Fail(read.Error);
         var draft = read.Value.RetainedItems.FirstOrDefault(d => d.Key == Resolve(read.Value, key));
         if (draft is null) return Result<CoreDraftPreview>.Fail(ErrorCode.NotFound, "No local edits or seed exist for the exact target.");
+        if (seedSubmission is not null && (draft is not Seed || draft.Key != key || provider is not IOriginalUpdateProvider))
+        return Result<CoreDraftPreview>.Fail(ErrorCode.Unsupported, "The exact seed must support original-attempt publication.");
+        if (seedSubmission is not null && read.Value.Mappings.Any(mapping => mapping.Local == key))
+        return Result<CoreDraftPreview>.Fail(ErrorCode.Conflict, "Observe the seed's original publication instead.");
         if (review is not null && !OwnsPlanReview(review))
             return Result<CoreDraftPreview>.Fail(ErrorCode.Conflict, "The operation-local review capture belongs to another exact scope.");
         var discovery = review is null ? await provider.DiscoverSchemaAsync(connection, ct).ConfigureAwait(false)
@@ -880,16 +885,18 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
         if (!current.Value.RetainedItems.Any(d => SameDraft(d, draft)))
             return Result<CoreDraftPreview>.Fail(ErrorCode.Conflict, "Retained intent changed during preview; no intent was silently rebased.");
         var operations = (precedingCreates ?? []).Append(op).ToImmutableArray();
+        var binding = seedSubmission is { } handle ? new ReviewBinding(handle, storeInstance, nativeActor, OwnerCapture(draft)) : null;
         var plan = new Plan(connection, schema.Fingerprint, current.Value.Version, operations,
-            policy.Value.Document.Identity, policy.Value.Document.Revision);
-        var checkedPolicy = await CheckPolicyAsync(plan, schema, policy.Value, ct, review).ConfigureAwait(false);
+            policy.Value.Document.Identity, policy.Value.Document.Revision, binding);
+        var checkedPolicy = await CheckPolicyAsync(plan, schema, policy.Value, ct, review,
+            captureGraph: binding is null ? null : graph => binding = binding with { Graph = graph }).ConfigureAwait(false);
         if (!checkedPolicy.IsSuccess) return Result<CoreDraftPreview>.Fail(checkedPolicy.Error);
         current = await SnapshotAsync(ct).ConfigureAwait(false);
         if (!current.IsSuccess) return Result<CoreDraftPreview>.Fail(current.Error);
         if (!current.Value.RetainedItems.Any(d => SameDraft(d, draft)))
             return Result<CoreDraftPreview>.Fail(ErrorCode.Conflict, "Retained intent changed during policy acquisition.");
         plan = new(connection, schema.Fingerprint, current.Value.Version, operations,
-            policy.Value.Document.Identity, policy.Value.Document.Revision);
+            policy.Value.Document.Identity, policy.Value.Document.Revision, binding);
         var errors = Model.Validate(plan, schema, current.Value, provider.Capabilities);
         return errors.IsEmpty ? Result<CoreDraftPreview>.Ok(new(draft, plan))
             : Result<CoreDraftPreview>.Fail(errors[0] with { Evidence = errors.Select(e => e.Message).ToImmutableArray() });

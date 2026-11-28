@@ -11,13 +11,16 @@ namespace Twig.Server;
 internal sealed class OwnerCommandEndpoint(Guid boot, string home, UserBenchStore benches,
     IServiceProvider? hostServices = null, CancellationToken stopping = default, bool nativeDesktop = false,
     Func<Guid, string, CancellationToken, Task<Result<WorkItem>>>? itemReader = null,
-    ReviewedFieldEdits? fieldEdits = null)
+    ReviewedFieldEdits? fieldEdits = null, ReviewedSeedPublications? seedPublications = null)
 {
     private readonly OwnerUpdateCommand updates = new(boot, home, benches, hostServices, stopping, nativeDesktop);
     private readonly ReviewedFieldEdits edits = fieldEdits ?? new(
         (connection, ct) => OwnerFieldEditSource.OpenAsync(home, connection, hostServices, nativeDesktop, ct),
         hostServices?.GetService<ILogger<ReviewedFieldEdits>>() ?? NullLogger<ReviewedFieldEdits>.Instance, stopping);
-    internal Task DrainAsync() => Task.WhenAll(updates.DrainAsync(), edits.DrainAsync());
+    private readonly ReviewedSeedPublications seeds = seedPublications ?? new(
+        (connection, ct) => OwnerFieldEditSource.OpenAsync(home, connection, hostServices, nativeDesktop, ct),
+        hostServices?.GetService<ILogger<ReviewedSeedPublications>>() ?? NullLogger<ReviewedSeedPublications>.Instance, stopping);
+    internal Task DrainAsync() => Task.WhenAll(updates.DrainAsync(), edits.DrainAsync(), seeds.DrainAsync());
     internal async Task<UpdateReply> CanvasUpdate(string[] args, NativeSourceStamp source, string? baseline,
         Func<bool> stillAuthorized, string? frozenText, CancellationToken ct)
     {
@@ -73,6 +76,11 @@ internal sealed class OwnerCommandEndpoint(Guid boot, string home, UserBenchStor
         if (frame.Kind == FrameKind.FieldEdit)
         {
             await OwnerFieldEditEndpoint.ServeAsync(client, frame.Text, edits, token);
+            return;
+        }
+        if (frame.Kind == FrameKind.SeedPublication)
+        {
+            await OwnerSeedPublicationEndpoint.ServeAsync(client, frame.Text, seeds, token);
             return;
         }
         var request = frame.Kind == FrameKind.Invocation ? JsonSerializer.Deserialize(frame.Text, CommandWireJson.Default.CommandInvocation) : null;

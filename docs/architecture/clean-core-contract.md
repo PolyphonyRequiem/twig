@@ -1220,6 +1220,16 @@ readback is not proof of original success. It can settle an exact, complete
 retained edit without touching a later revision or its baseline. A stopped
 daemon does not automatically retry an admitted original after restart.
 
+The same owner pipe accepts version 1 `SeedPublication` requests with an
+explicit connection and the private seed's UUIDv7. `prepare` returns the frozen
+create intent and handle without a provider write. `submit` durably admits one
+original for that seed before daemon-owned dispatch. `observe` rechecks access
+and reports the original effect, attributable provider key (if known), and
+local settlement separately. Only the exact original attempt's verified
+mapping can settle the reviewed seed; missing or contradictory proof leaves it
+unresolved. Observation never resends, matches titles, or reads or updates a
+Bench.
+
 `IProvider` exposes discovery, query, explicit-key read, apply of **one operation**, and
 verification. Query/read envelopes carry item and relationship observations, continuation
 and completeness. A missing/failed page is not an exhaustive empty result. An item's

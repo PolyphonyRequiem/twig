@@ -28,5 +28,7 @@ internal interface IOriginalUpdateProvider
     Task<Result<Receipt>> InspectOriginalAsync(Plan plan, Guid attempt, OriginalDispatch? request, CancellationToken ct);
     Task<Result<Receipt>> ObserveDispatchedFieldEditAsync(Plan plan, Guid attempt, OriginalDispatch request, CancellationToken ct)
         => InspectOriginalAsync(plan, attempt, request, ct);
+    Task<Result<Receipt>> ObserveDispatchedCreateAsync(Plan plan, Guid attempt, OriginalDispatch request, CancellationToken ct)
+        => InspectOriginalAsync(plan, attempt, request, ct);
     Task<Result<Receipt>> VerifyOriginalAsync(Plan plan, Receipt acknowledgement, CancellationToken ct);
 }

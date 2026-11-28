@@ -85,6 +85,12 @@ if (args is ["server", ..])
     return;
 }
 
+if (args is ["show", ..] && args.Contains("--connection"))
+{
+    Environment.ExitCode = await ExplicitItemReadCommand.ExecuteAsync(args);
+    return;
+}
+
 if (args is ["update" or "seed", ..] or ["plan", "observe" or "continue" or "abandon-unadmitted", ..]
     && Environment.GetEnvironmentVariable("TWIG_OWNER_FIXTURE_ID") is not null)
 {

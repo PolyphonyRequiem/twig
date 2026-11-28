@@ -1,13 +1,15 @@
 using System.Buffers.Binary;
 using System.Text.Json;
 using Twig.Commands;
+using Twig.Core;
 using Twig.Infrastructure.Services;
 using Twig.Rendering;
 
 namespace Twig.Server;
 
 internal sealed class OwnerCommandEndpoint(Guid boot, string home, UserBenchStore benches,
-    IServiceProvider? hostServices = null, CancellationToken stopping = default, bool nativeDesktop = false)
+    IServiceProvider? hostServices = null, CancellationToken stopping = default, bool nativeDesktop = false,
+    Func<Guid, string, CancellationToken, Task<Result<WorkItem>>>? itemReader = null)
 {
     private readonly OwnerUpdateCommand updates = new(boot, home, benches, hostServices, stopping, nativeDesktop);
     internal Task DrainAsync() => updates.DrainAsync();
@@ -58,6 +60,11 @@ internal sealed class OwnerCommandEndpoint(Guid boot, string home, UserBenchStor
         { await Refuse(client, budget.Token); return; }
         await CommandProtocol.WriteAsync(client, FrameKind.Negotiate, $"{OwnerFixtureSelection.Protocol}/{boot:D}", budget.Token);
         var frame = await CommandProtocol.ReadAsync(client, budget.Token, 16384);
+        if (frame.Kind == FrameKind.ItemRead)
+        {
+            await OwnerItemReadEndpoint.ServeAsync(client, frame.Text, itemReader ?? ReadOwnerItemAsync, token);
+            return;
+        }
         var request = frame.Kind == FrameKind.Invocation ? JsonSerializer.Deserialize(frame.Text, CommandWireJson.Default.CommandInvocation) : null;
         if (request is not { Version: 2 } || !OwnerFixtureSelection.Same(request.MetadataHome, home))
         { await Refuse(client, budget.Token); return; }
@@ -80,6 +87,7 @@ internal sealed class OwnerCommandEndpoint(Guid boot, string home, UserBenchStor
             output.WriteLine(JsonSerializer.Serialize(inventory, DisplayJson.Default.ReleasedPartitions));
             return inventory.Membership.State == "Known" ? 0 : 1;
         }
+
         var result = request.Arguments switch
         {
             ["plan", ..] when !nativeDesktop => await OwnerPlanCommand.ExecuteAsync(home, benches, request.Directory, request.Arguments,
@@ -104,4 +112,7 @@ internal sealed class OwnerCommandEndpoint(Guid boot, string home, UserBenchStor
         await CommandProtocol.WriteAsync(client, FrameKind.Stderr, errors.ToString(), token);
         await CommandProtocol.WriteAsync(client, FrameKind.Exit, result.ToString(System.Globalization.CultureInfo.InvariantCulture), token);
     }
+
+    private Task<Result<WorkItem>> ReadOwnerItemAsync(Guid connection, string id, CancellationToken ct)
+        => NativeSourceReader.ReadItemAsync(Path.Combine(Path.GetDirectoryName(home)!, "work"), connection, id, ct);
 }

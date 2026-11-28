@@ -203,11 +203,24 @@ public static class NativeSourceReader
             : Result<ImmutableArray<WorkItem>>.Fail(result.Error);
     }
 
+    internal static async Task<Result<WorkItem>> ReadItemAsync(string workspaceRoot, Guid connection, string nativeId,
+        CancellationToken ct, Action<IServiceCollection>? configure = null)
+    {
+        if (connection == Guid.Empty || nativeId is not { Length: > 0 and <= 256 }
+            || nativeId != nativeId.Trim() || nativeId.Any(char.IsControl))
+            return Result<WorkItem>.Fail(ErrorCode.InvalidInput, "An explicit connection and item ID are required.");
+        var result = await ReadCoreAsync(workspaceRoot, null, false, configure, ct, explicitItem: (connection, nativeId))
+            .ConfigureAwait(false);
+        return result.IsSuccess ? Result<WorkItem>.Ok(result.Value.Snapshot.Items.Single())
+            : Result<WorkItem>.Fail(result.Error);
+    }
+
     private static async Task<Result<NativeSourceObservation>> ReadCoreAsync(string workspaceRoot,
         NativeSourceStamp? expectedSource, bool observeSchema, Action<IServiceCollection>? configure, CancellationToken ct,
         bool refreshPlanning = false, bool discoverSources = false, BrowseRequest? browse = null, bool validateReadAccess = false,
         TeamSelection? explicitTeam = null, bool readPlanning = false, bool discoverTeams = false,
-        ImmutableArray<string> profileIds = default, ImmutableArray<ItemKey> itemKeys = default)
+        ImmutableArray<string> profileIds = default, ImmutableArray<ItemKey> itemKeys = default,
+        (Guid Connection, string NativeId)? explicitItem = null)
     {
         ct.ThrowIfCancellationRequested();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -241,9 +254,14 @@ public static class NativeSourceReader
             using var operationLease = operation;
             using var runtime = await ComposeAsync().ConfigureAwait(false);
             var factory = runtime.GetRequiredService<CoreWorkspaceFactory>();
-            var opened = await factory.OpenAsync(token).ConfigureAwait(false);
+            var opened = await factory.OpenAsync(token, explicitItem?.Connection).ConfigureAwait(false);
             if (!opened.IsSuccess) return Refuse(opened.Error, "Native workspace admission failed.");
             using var handle = opened.Value;
+            if (explicitItem is { } target)
+            {
+                var connection = handle.Source.Connection;
+                itemKeys = [ItemKey.Remote(connection.Provider, connection.ResourceScope, target.NativeId)];
+            }
             var admitted = await factory.AdmitSourceAsync(handle, token).ConfigureAwait(false);
             if (!admitted.IsSuccess) return Refuse(admitted.Error, "Native authority admission failed.");
             if (expectedSource is not null && expectedSource != handle.Source)

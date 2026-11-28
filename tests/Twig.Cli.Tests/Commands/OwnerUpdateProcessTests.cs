@@ -32,6 +32,9 @@ public sealed class OwnerUpdateProcessTests(Xunit.Abstractions.ITestOutputHelper
     public Task MatchedCliFreezesInputAndFindsOnlyTheOriginalSubmissionAfterRestart() => RunOwnerScenario(false);
 
     [QualificationFact, SupportedOSPlatform("windows")]
+    public Task MatchedCliReadsAnExplicitItemWithoutABench() => RunOwnerScenario(false, typedRead: true);
+
+    [QualificationFact, SupportedOSPlatform("windows")]
     public Task NativeDesktopOwnerAdmitsOnlyTheSelectedLocalWorkspace() => RunOwnerScenario(false, desktop: true);
 
     [Theory]
@@ -156,7 +159,8 @@ public sealed class OwnerUpdateProcessTests(Xunit.Abstractions.ITestOutputHelper
     private async Task RunOwnerScenario(bool concurrent, bool deliveryConflict = false, string? remote = null, bool casLosses = false,
         bool begin = false, bool reboot = false, bool editPending = false, bool sameBootReceipt = false, bool create = false,
         bool interruptedPlan = false, bool admittedPlan = false, bool canvas = false, bool verifiedPlan = false,
-        bool membership = false, string? late = null, bool drain = false, bool missingClaim = false, bool desktop = false)
+        bool membership = false, string? late = null, bool drain = false, bool missingClaim = false, bool desktop = false,
+        bool typedRead = false)
     {
         var id = Guid.NewGuid().ToString("D");
         var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Twig.OwnerFixtures", id);
@@ -403,6 +407,33 @@ public sealed class OwnerUpdateProcessTests(Xunit.Abstractions.ITestOutputHelper
                 }
             }
             await StartOwner();
+            if (typedRead)
+            {
+                var store = handle.ShouldNotBeNull().Source.StoreInstance.ToString("D");
+                var empty = await Cli(null, "bench", "list", "-o", "ids");
+                empty.Code.ShouldBe(0, empty.Error);
+                empty.Output.ShouldBeEmpty();
+                var item = await Cli(null, "show", "1", "--connection", store, "-o", "json");
+                item.Code.ShouldBe(0, item.Error);
+                using var json = JsonDocument.Parse(item.Output);
+                json.RootElement.GetProperty("connection").GetString().ShouldBe(store);
+                json.RootElement.GetProperty("id").GetString().ShouldBe("1");
+                json.RootElement.GetProperty("fields").GetProperty(NativeProvider.Title).GetProperty("value")
+                    .GetString().ShouldBe("original");
+                var minimal = await Cli(null, "show", "--id", "1", "--connection", store, "-o", "ids");
+                minimal.Code.ShouldBe(0, minimal.Error);
+                minimal.Output.TrimEnd().ShouldBe("1");
+                var denied = await Cli(null, "show", "1", "--connection", Guid.NewGuid().ToString("D"), "-o", "json");
+                denied.Code.ShouldBe(1);
+                denied.Output.ShouldBeEmpty();
+                denied.Error.ShouldContain("not authorized");
+                var conflict = await Cli(null, "show", "1", "--id", "2", "--connection", store, "-o", "json");
+                conflict.Code.ShouldBe(2);
+                conflict.Output.ShouldBeEmpty();
+                (await Cli(null, "server", "stop", "-o", "json")).Code.ShouldBe(0);
+                await owner!.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
+                return;
+            }
             if (desktop)
             {
                 using var http = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false });
@@ -1048,7 +1079,8 @@ public sealed class OwnerUpdateProcessTests(Xunit.Abstractions.ITestOutputHelper
             }
             Process Run(string exe, bool input, string[] args)
             {
-                var start = new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = work,
+                var start = new ProcessStartInfo(exe) { UseShellExecute = false,
+                    WorkingDirectory = typedRead && args is ["show", ..] ? root : work,
                     RedirectStandardInput = input, RedirectStandardError = true, RedirectStandardOutput = true };
                 foreach (var arg in args) start.ArgumentList.Add(arg);
                 start.Environment["TWIG_USER_HOME"] = home;

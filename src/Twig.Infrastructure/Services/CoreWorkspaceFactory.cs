@@ -43,9 +43,9 @@ internal sealed class CoreWorkspaceFactory(TwigConfiguration configuration, Twig
         => configuration.Defaults?.ResolveAreaPaths() ?? [];
     internal string ExecutionRegistryPath => bindings.RegistryPath;
 
-    internal async Task<Result<CoreWorkspaceHandle>> OpenAsync(CancellationToken ct)
+    internal async Task<Result<CoreWorkspaceHandle>> OpenAsync(CancellationToken ct, Guid? expectedStore = null)
     {
-        var opened = await OpenCoreAsync(ct).ConfigureAwait(false);
+        var opened = await OpenCoreAsync(ct, expectedStore).ConfigureAwait(false);
         if (opened.IsSuccess && history is not null)
         {
             var handle = opened.Value;
@@ -54,7 +54,7 @@ internal sealed class CoreWorkspaceFactory(TwigConfiguration configuration, Twig
         return opened;
     }
 
-    private async Task<Result<CoreWorkspaceHandle>> OpenCoreAsync(CancellationToken ct)
+    private async Task<Result<CoreWorkspaceHandle>> OpenCoreAsync(CancellationToken ct, Guid? expectedStore)
     {
         CoreWorkspaceDocument? document;
         try
@@ -72,6 +72,8 @@ internal sealed class CoreWorkspaceFactory(TwigConfiguration configuration, Twig
             || string.IsNullOrWhiteSpace(document.PrincipalId)
             || document.DatabaseInstance == Guid.Empty || document.Connection.Provider.Value != configuration.ResolveWorkItemProviderKind())
             return Result<CoreWorkspaceHandle>.Fail(ErrorCode.InvalidInput, "The explicit Core workspace binding is invalid.");
+        if (expectedStore.HasValue && document.DatabaseInstance != expectedStore.Value)
+            return Result<CoreWorkspaceHandle>.Fail(ErrorCode.PolicyViolation, "The connection is not admitted on this owner.");
         var opened = await SqliteStore.OpenAsync(document.DatabasePath, ct, document.DatabaseInstance).ConfigureAwait(false);
         if (!opened.IsSuccess) return Result<CoreWorkspaceHandle>.Fail(opened.Error);
         var store = opened.Value;

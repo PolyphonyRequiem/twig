@@ -6,7 +6,7 @@ namespace Twig;
 internal enum FrameKind : byte
 {
     Invocation, Stdout, Stderr, Exit, ReadLine, ReadBody, Edit, Text, End, ReadPat, Negotiate, Bound,
-    ItemRead, ItemReadReply,
+    ItemRead, ItemReadReply, FieldEdit, FieldEditReply,
 }
 
 internal static class CommandProtocol
@@ -32,7 +32,7 @@ internal static class CommandProtocol
         var header = new byte[5];
         await stream.ReadExactlyAsync(header, ct).ConfigureAwait(false);
         int length = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(1));
-        if (length < 0 || length > maximum || header[0] > (byte)FrameKind.ItemReadReply)
+        if (length < 0 || length > maximum || header[0] > (byte)FrameKind.FieldEditReply)
             throw new InvalidDataException("Invalid command frame.");
         var buffer = new byte[length];
         await stream.ReadExactlyAsync(buffer, ct).ConfigureAwait(false);

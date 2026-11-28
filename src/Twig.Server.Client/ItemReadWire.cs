@@ -48,7 +48,7 @@ internal static class ItemReadWire
         return reply;
     }
 
-    private static bool ValidField(ItemReadField? field) => field is { } value && (value.Kind, value.Value.ValueKind) switch
+    internal static bool ValidField(ItemReadField? field) => field is { } value && (value.Kind, value.Value.ValueKind) switch
     {
         ("null", JsonValueKind.Null) => value.DataType is null,
         ("text" or "html" or "markdown" or "identity", JsonValueKind.String) => value.DataType is null,

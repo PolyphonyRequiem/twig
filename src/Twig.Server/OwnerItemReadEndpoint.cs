@@ -47,7 +47,7 @@ internal static class OwnerItemReadEndpoint
 
     private static ItemReadReply Refuse(string outcome) => new(ItemReadWire.Version, outcome, null);
 
-    private static ItemReadField ToWire(FieldValue field)
+    internal static ItemReadField ToWire(FieldValue field)
     {
         var json = ItemReadJson.Default;
         return field.Kind switch

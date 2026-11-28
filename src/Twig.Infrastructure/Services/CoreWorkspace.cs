@@ -781,7 +781,7 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
         if (key.IsLocal || remote.Value.Key != key || remote.Value.Revision is null)
             return Result<LocalEdits>.Fail(ErrorCode.Conflict, "The captured edit baseline does not belong to the exact native target.");
         using var operation = ConnectionOperationGate.Acquire(worktreeRoot, exclusive: true);
-        Guid? revision = expectedCapture is null ? null : Guid.CreateVersion7();
+        var revision = Guid.CreateVersion7();
         LocalEdits? draft = null;
         var committed = await LocalCommit.ReduceAsync(store, connection, snapshot =>
         {
@@ -1052,11 +1052,20 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
                 relationships: relationships), ct).ConfigureAwait(false);
         return committed.IsSuccess ? Result<bool>.Ok(true) : Result<bool>.Fail(committed.Error);
     }
-    internal async Task<Result<CoreExecution>> ApplyAsync(Plan plan, CancellationToken ct, bool deferSeedDelivery = false,
+    internal Task<Result<CoreExecution>> ApplyAsync(Plan plan, CancellationToken ct, bool deferSeedDelivery = false,
         OriginalUpdate? original = null, IOriginalUpdateBarrier? barrier = null, Func<ItemKey, Task<Result<bool>>>? admitCapture = null)
+        => original is not null && original.Plan.Digest != plan.Digest
+            ? Task.FromResult(Result<CoreExecution>.Fail(ErrorCode.Conflict, "Unsupported original update binding."))
+            : ApplyCoreAsync(plan, ct, deferSeedDelivery, original is null ? null
+                : new(original.Attempt, original.Identity.Review, OwnsTargetClaims: true), barrier, admitCapture);
+
+    private sealed record OriginalExecution(Guid Attempt, Guid Review, bool OwnsTargetClaims);
+
+    private async Task<Result<CoreExecution>> ApplyCoreAsync(Plan plan, CancellationToken ct, bool deferSeedDelivery,
+        OriginalExecution? original, IOriginalUpdateBarrier? barrier, Func<ItemKey, Task<Result<bool>>>? admitCapture)
     {
-        if (original is not null && (barrier is null || original.Plan.Digest != plan.Digest || plan.Review is not { } review
-            || review.Revision != original.Identity.Review || review.Store != storeInstance || review.Actor != nativeActor
+        if (original is not null && (barrier is null || plan.Review is not { } review
+            || review.Revision != original.Review || review.Store != storeInstance || review.Actor != nativeActor
             || plan.Operations is not [{ Kind: OpKind.Batch or OpKind.Comment or OpKind.Create }] || provider is not IOriginalUpdateProvider))
             return Result<CoreExecution>.Fail(ErrorCode.Conflict, "Unsupported original update binding.");
         if (plan.Connection != connection)
@@ -1108,13 +1117,13 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
                 if (admitCapture is not null && await admitCapture(plan.Operations[ordinal].Item).ConfigureAwait(false) is { IsSuccess: false } refused)
                     return Finish(refused.Error);
                 var attempt = original?.Attempt ?? Guid.NewGuid();
-                using var targets = original is not null || executionRegistryPath is null ? null : ConnectionOperationGate.AcquireCoreTargets(
+                using var targets = original?.OwnsTargetClaims == true || executionRegistryPath is null ? null : ConnectionOperationGate.AcquireCoreTargets(
                     executionRegistryPath, NativeCoreExecution.OperationKeys(plan.Operations[ordinal], current.Value, connection));
                 if (executionRegistryPath is not null && store is Twig.Store.Sqlite.SqliteStore nativeStore)
                 {
                     var admitted = await NativeCoreExecution.AdmitAsync(executionRegistryPath,
                         new(storeInstance, nativeStore.DatabasePath, worktreeRoot, connection),
-                        plan, ordinal, attempt, ct, planned: true, ownerClaims: original is not null).ConfigureAwait(false);
+                        plan, ordinal, attempt, ct, planned: true, ownerClaims: original?.OwnsTargetClaims == true).ConfigureAwait(false);
                     if (!admitted.IsSuccess) return Finish(admitted.Error);
                     admitted.Value.Dispose();
                 }

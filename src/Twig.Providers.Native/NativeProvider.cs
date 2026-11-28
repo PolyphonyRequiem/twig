@@ -111,6 +111,10 @@ public sealed class NativeProvider(NativeAuthority authority, IStore store) : IP
                     Connection.ResourceScope), ct);
             Receipt receipt;
             try { receipt = await authority.Execute(plan, operation, attempt, ct); }
+            catch (NativeRevisionConflict ex)
+            {
+                receipt = new(plan.Digest, operation, attempt, OpStatus.Failed, ["authority:RevisionRejected"], error: ex.Error);
+            }
             catch (Exception ex) when (ex is NativeFailure or Microsoft.Data.Sqlite.SqliteException or IOException or OperationCanceledException)
             {
                 // A failed commit acknowledgement is not proof of no effect. Recovery reads the authority ledger.
@@ -170,6 +174,22 @@ public sealed class NativeProvider(NativeAuthority authority, IStore store) : IP
             if (row.Status == OpStatus.Applying) return await Persist(plan, settled.Value, null);
             if (!Same(row.Receipts[0], settled.Value)) throw new NativeFailure(ErrorCode.Conflict, "Contradictory original native creation proof.");
             return row.Receipts[^1];
+        });
+
+    Task<Result<Receipt>> IOriginalUpdateProvider.ObserveDispatchedFieldEditAsync(
+        Plan plan, Guid attempt, OriginalDispatch request, CancellationToken ct)
+        => Guard(plan.Connection, async () =>
+        {
+            var row = Row(await Snapshot(ct), plan, 0);
+            if (row.Attempt != attempt || plan.Operations is not [{ Kind: OpKind.Batch }]
+                || request != new OriginalDispatch("authority-update", Connection.Destination,
+                    plan.Digest, Connection.IdentityRef, Connection.ResourceScope))
+                throw new NativeFailure(ErrorCode.Conflict, "The original native field edit could not be correlated.");
+            if (row.Status != OpStatus.Applying) return row.Receipts[^1];
+            var original = await authority.Recover(plan, 0, attempt, ct);
+            if (original is null)
+                throw new NativeFailure(ErrorCode.Indeterminate, "No attributable authority receipt was found; no replay.");
+            return await Persist(plan, original, null);
         });
 
     public Task<Result<Receipt>> RecoverAsync(Plan plan, int operation, CancellationToken ct = default)

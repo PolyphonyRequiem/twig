@@ -134,7 +134,7 @@ public sealed class NativeAuthority
                 ("$hasTitle", op.Fields.TryGetValue(NativeProvider.Title, out _)), ("$title", Text(op.Fields, NativeProvider.Title, "")),
                 ("$hasDescription", op.Fields.TryGetValue(NativeProvider.Description, out _)), ("$description", Text(op.Fields, NativeProvider.Description, "")),
                 ("$hasState", op.Fields.TryGetValue(NativeProvider.StateField, out _)), ("$state", Text(op.Fields, NativeProvider.StateField, "")));
-            if (count != 1) throw new NativeFailure(ErrorCode.Conflict, "The exact native revision changed; no item was written.");
+            if (count != 1) throw new NativeRevisionConflict();
         }
         await Command(db, transaction, """
             INSERT INTO native_effects(attempt,digest,ordinal,seed,item,revision) VALUES($attempt,$digest,$ordinal,$seed,$item,$rev);
@@ -276,7 +276,9 @@ public sealed class NativeAuthority
     }
 }
 
-internal sealed class NativeFailure(Error error) : Exception(error.Message)
+internal sealed class NativeRevisionConflict() : NativeFailure(ErrorCode.Conflict, "The exact native revision changed; no item was written.");
+
+internal class NativeFailure(Error error) : Exception(error.Message)
 {
     internal NativeFailure(ErrorCode code, string message) : this(new Error(code, message)) { }
     internal Error Error { get; } = error;

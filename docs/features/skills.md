@@ -3,8 +3,8 @@
 Twig users and agent operators can read the installed command contract without a
 checkout, authentication, workspace, Python or network. Start with `twig --help`,
 select a group with `twig plan --help`, and then read a leaf such as
-`twig plan apply --help`. The current admission guard refuses `--help-all`
-even though root help still advertises it; use group/leaf help instead.
+`twig plan apply --help`. `twig --help-all` lists generated syntax offline;
+it does not report runtime availability.
 Syntax and defaults come from command declarations; behavioral sections come
 from the embedded canonical command reference, not a second command catalog.
 

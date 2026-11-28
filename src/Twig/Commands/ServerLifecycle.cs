@@ -13,6 +13,7 @@ internal static class ServerLifecycle
         if (args is ["server", "-h" or "--help"] or ["server", "start" or "stop" or "status" or "endpoint", "-h" or "--help"])
         {
             Console.WriteLine(Usage);
+            Console.WriteLine("Installed start and stop are held pending cold cutover; status and endpoint are inspection only.");
             return 0;
         }
         var format = args is [_, _, "-o" or "--output", var value] ? value : "human";

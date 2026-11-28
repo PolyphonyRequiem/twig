@@ -7,8 +7,7 @@ using Xunit;
 namespace Twig.Cli.Tests;
 
 /// <summary>
-/// Resolves repository paths for the explicit build and publish smoke tests.
-/// Entrypoint tests use the product dependency built with their test project instead.
+/// Resolves repository paths for build, publish and entrypoint tests.
 /// </summary>
 public sealed class BuildFixture
 {
@@ -87,7 +86,8 @@ public sealed class BuildFixture
     /// hanging the suite — a truncated log still lets the assertions report honestly.
     /// </remarks>
     internal static (string Stdout, string Stderr, int ExitCode, bool Exited) RunProcess(
-        string fileName, string arguments, int timeoutMinutes = 5, string? workingDirectory = null)
+        string fileName, string arguments, int timeoutMinutes = 5, string? workingDirectory = null,
+        Action<ProcessStartInfo>? configure = null)
     {
         var psi = new ProcessStartInfo
         {
@@ -100,6 +100,7 @@ public sealed class BuildFixture
             CreateNoWindow = true
         };
 
+        configure?.Invoke(psi);
         using var process = Process.Start(psi)!;
 
         // Read both streams on background threads so WaitForExit is not deadlocked by
@@ -155,6 +156,83 @@ public sealed class BuildFixture
         {
             // Platform cannot enumerate the tree; the direct child is already handled.
         }
+    }
+}
+
+public sealed class HelpEntrypointTests
+{
+    [Theory]
+    [InlineData("--help", "--local")]
+    [InlineData("-h", "--local")]
+    [InlineData("--help", "--review 11111111-1111-1111-1111-111111111111 --prepare")]
+    public void FixtureUpdateDoesNotTreatItsFieldValueAsHelp(string value, string mode)
+    {
+        var root = Directory.CreateTempSubdirectory("twig-update-help-");
+        try
+        {
+            var (stdout, stderr, exitCode, exited) =
+                RunTwig(root.FullName, $"update System.Title {value} --id 42 {mode} -o json", fixtureSelected: true);
+            exited.ShouldBeTrue();
+            exitCode.ShouldBe(1, $"{stdout}\n{stderr}");
+            stdout.ShouldBeEmpty();
+            stderr.ShouldContain("Invalid owner fixture selection.");
+            root.EnumerateFileSystemInfos().ShouldBeEmpty();
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("--help", "Offline syntax catalog")]
+    [InlineData("--help-all", "Generated command syntax:")]
+    [InlineData("update --help", "Usage: update")]
+    [InlineData("update -h", "Usage: update")]
+    [InlineData("update System.Title --help --id 42 --local -h", "Usage: update")]
+    [InlineData("seed new --help", "Usage: seed new")]
+    [InlineData("server start --help", "Installed start and stop are held")]
+    public void HelpIsOfflineWithOrWithoutAFixtureSelection(string arguments, string expected)
+    {
+        var root = Directory.CreateTempSubdirectory("twig-help-");
+        try
+        {
+            string RunHelp(bool fixtureSelected)
+            {
+                var (stdout, stderr, exitCode, exited) = RunTwig(root.FullName, arguments, fixtureSelected);
+                exited.ShouldBeTrue();
+                exitCode.ShouldBe(0, stderr);
+                stderr.ShouldBeEmpty();
+                stdout.ShouldContain(expected);
+                stdout.ShouldContain("cold cutover");
+                return stdout;
+            }
+
+            var installedHelp = RunHelp(false);
+            RunHelp(true).ShouldBe(installedHelp);
+            if (arguments == "--help-all")
+            {
+                installedHelp.ShouldContain("plan apply");
+                installedHelp.ShouldNotContain("plan latest");
+            }
+            root.EnumerateFileSystemInfos().ShouldBeEmpty();
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    private static (string Stdout, string Stderr, int ExitCode, bool Exited) RunTwig(
+        string root, string arguments, bool fixtureSelected)
+    {
+        var testOutput = new DirectoryInfo(AppContext.BaseDirectory);
+        var cli = Path.Combine(BuildFixture.FindRepoRoot(), "src", "Twig", "bin",
+            testOutput.Parent!.Name, testOutput.Name, "twig.dll");
+
+        return BuildFixture.RunProcess("dotnet", $"\"{cli}\" {arguments}", timeoutMinutes: 1,
+            workingDirectory: root, configure: start =>
+            {
+                start.Environment["TWIG_USER_HOME"] = Path.Combine(root, "home");
+                start.Environment["TWIG_SERVER_INSTALL_ROOT"] = Path.Combine(root, "install");
+                start.Environment.Remove("TWIG_TELEMETRY_ENDPOINT");
+                start.Environment.Remove("TWIG_OWNER_FIXTURE_ID");
+                if (fixtureSelected) start.Environment["TWIG_OWNER_FIXTURE_ID"] = "invalid-fixture-selection";
+            });
     }
 }
 
@@ -220,6 +298,14 @@ public class AotSmokeTests : IClassFixture<BuildFixture>
         smokeExitCode.ShouldBe(0, $"AOT binary --version command failed with stderr: {smokeStderr}");
         System.Text.RegularExpressions.Regex.IsMatch(smokeStdout.Trim(), @"^\d+\.\d+\.\d+(-[\w.]+)?$")
             .ShouldBeTrue($"Expected a valid SemVer version but got: '{smokeStdout.Trim()}'");
+
+        var (help, helpError, helpExit, helpExited) = BuildFixture.RunProcess(binaryPath, "--help-all", timeoutMinutes: 1);
+        helpExited.ShouldBeTrue("AOT binary --help-all command timed out");
+        helpExit.ShouldBe(0, helpError);
+        helpError.ShouldBeEmpty();
+        help.ShouldContain("Generated command syntax:");
+        help.ShouldContain("plan apply");
+        help.ShouldContain("cold cutover");
     }
 
     private static string PublishAot(string projectPath, string publishDirectory, int timeoutMinutes = 10)

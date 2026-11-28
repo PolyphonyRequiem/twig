@@ -2,13 +2,15 @@
 
 This reference covers the current **Core CLI and native host utilities**.
 Command existence does not imply provider parity. Use `twig --version`, then
-`twig --help-all` for the installed command catalog or `twig <command> --help`
+`twig --help-all` for the offline syntax catalog or `twig <command> --help`
 for arguments, defaults, and examples. Use these pages for behavior and effects.
 
-Setup, identity, connection, work-item and Bench commands require the selected [server](../server.md) to
-be running. The CLI sends one request over owner-only local IPC, not through the
-browser or MCP. The server uses the caller's workspace and the same native
-metadata home; provider, target, policy and journal checks remain authoritative.
+Generated syntax does not promise runtime availability. In the installed
+candidate, server-dispatched commands and `server start`/`stop` are held pending
+qualified cold cutover; `server status`/`endpoint` are inspection only.
+An explicitly selected isolated fixture owner admits only its own routes and
+argument shapes, not the full catalog. Admitted commands use owner-only local
+IPC, not the browser or MCP; provider, target, policy and journal checks still apply.
 There is no in-process or legacy cache fallback. If the connection is lost
 after dispatch, inspect the original journal before attempting another change:
 the CLI does not replay the request. Help, version and skills remain offline.
@@ -19,7 +21,7 @@ The [getting-started guide](../getting-started.md) covers provider setup.
 
 | Task | Commands and effects |
 | --- | --- |
-| [Control the server](system/server.md) | `server start` starts or reuses the selected instance; `server status` observes without starting; `server stop` explicitly shuts it down |
+| [Control the server](system/server.md) | `server status` and `server endpoint` inspect only; `server start` and `server stop` are held for the installed candidate |
 | [Initialize](getting-started/README.md) | `init` creates fresh local state |
 | [Read and find](context/README.md) | `show`, `show-batch` are cached by default; `show --refresh` and `query` can perform provider reads |
 | [View a hierarchy](views/README.md) | Targeted `tree` / `show --tree`; not GitHub-qualified |
@@ -56,7 +58,6 @@ These are not experimental alternatives or compatibility routes:
 
 | Retired | Current direction |
 | --- | --- |
-| [`server start/status/stop`](system/server.md) | Manage the local Twig Server |
 | Quick `new`, bare `seed` | `seed new`, then explicit validation/publication |
 | `delete` | No qualified CLI deletion route |
 | `history`, `tree-set`, `tree --all`, `sprint`, live/full-backlog views | Cached `show`, explicit refresh, bounded queries, static workspace or targeted tree; no equivalent whole-history export |

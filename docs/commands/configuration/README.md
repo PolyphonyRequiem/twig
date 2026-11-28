@@ -2,7 +2,7 @@
 
 Use `twig --help`, then `twig <group> --help` and `twig <command> --help`.
 Help is offline and does not initialize, authenticate, or install anything.
-See the [known `--help-all` limitation](../README.md#known-discovery-limitation).
+`twig --help-all` lists generated syntax, not executable routes for a selected runtime.
 
 | Command | Purpose |
 | --- | --- |

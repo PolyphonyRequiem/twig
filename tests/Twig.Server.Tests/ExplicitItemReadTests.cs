@@ -9,6 +9,21 @@ namespace Twig.Server.Tests;
 
 public sealed class ExplicitItemReadTests
 {
+    [Theory]
+    [InlineData("""{"version":1,"operation":"prepare"}""", "invalid-request")]
+    [InlineData("""{"version":2,"operation":"prepare","connection":"{connection}","id":"42"}""", "unsupported-version")]
+    [InlineData("""{"version":1,"operation":"prepare","connection":"{connection}","id":"42","fields":{"Title":{"kind":"integer","value":"1","dataType":null}}}""", "invalid-request")]
+    [InlineData("""{"version":1,"operation":"observe","connection":"{connection}","id":"42","handle":"{connection}","bench":"ambient"}""", "invalid-request")]
+    public async Task MalformedFieldEditIsRefusedOnTypedOwnerPipe(string request, string outcome)
+    {
+        await using var fixture = new ReadFixture((_, _, _) => throw new ShouldAssertException("Unexpected item read."));
+        var (kind, response) = await fixture.SendFrame(FrameKind.FieldEdit,
+            request.Replace("{connection}", Guid.NewGuid().ToString("D"), StringComparison.Ordinal));
+        kind.ShouldBe(FrameKind.FieldEditReply);
+        using var json = System.Text.Json.JsonDocument.Parse(response);
+        json.RootElement.GetProperty("outcome").GetString().ShouldBe(outcome);
+    }
+
     [Fact]
     public async Task OwnerReadsOnlyTheRequestedConnectionAndItemWithoutABench()
     {
@@ -72,16 +87,21 @@ public sealed class ExplicitItemReadTests
 
         internal async Task<ItemReadReply> Send(string json)
         {
+            var (kind, response) = await SendFrame(FrameKind.ItemRead, json);
+            kind.ShouldBe(FrameKind.ItemReadReply);
+            return ItemReadWire.DecodeReply(response);
+        }
+
+        internal async Task<(FrameKind, string)> SendFrame(FrameKind kind, string json)
+        {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut,
                 PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, TokenImpersonationLevel.Identification);
             await pipe.ConnectAsync(timeout.Token);
             await CommandProtocol.WriteAsync(pipe, FrameKind.Negotiate, "local-execution-v2", timeout.Token);
             (await CommandProtocol.ReadAsync(pipe, timeout.Token)).ShouldBe((FrameKind.Negotiate, $"local-execution-v2/{boot:D}"));
-            await CommandProtocol.WriteAsync(pipe, FrameKind.ItemRead, json, timeout.Token);
-            var (kind, response) = await CommandProtocol.ReadAsync(pipe, timeout.Token);
-            kind.ShouldBe(FrameKind.ItemReadReply);
-            return ItemReadWire.DecodeReply(response);
+            await CommandProtocol.WriteAsync(pipe, kind, json, timeout.Token);
+            return await CommandProtocol.ReadAsync(pipe, timeout.Token);
         }
 
         public ValueTask DisposeAsync() => listener.DisposeAsync();

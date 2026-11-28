@@ -71,7 +71,8 @@ public static partial class NativeBenchHost
         builder.Logging.ClearProviders();
         builder.Logging.AddSimpleConsole(options => options.SingleLine = true);
         builder.Logging.AddFilter((category, level) =>
-            (category is "Twig.Server.NativeBenchHost" or "Bench.SourceDiagnostics" or "Twig.Server.NativeMetadataSync") && level >= LogLevel.Warning);
+            (category is "Twig.Server.NativeBenchHost" or "Bench.SourceDiagnostics" or "Twig.Server.NativeMetadataSync"
+                or "Twig.Server.ReviewedFieldEdits") && level >= LogLevel.Warning);
         if (!options.ExecutionV2)
             builder.Services.AddHostedService(services =>
                 new NativeMetadataSync(panel, services.GetRequiredService<ILogger<NativeMetadataSync>>()));

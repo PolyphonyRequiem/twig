@@ -7,6 +7,11 @@ namespace Twig.Server.Definitions;
 internal sealed class BenchDefinitionStore
 {
     private const int ApplicationId = 0x54424446;
+    private const string Readable = """
+        WHERE id=$id AND (owner=$actor OR EXISTS (
+            SELECT 1 FROM grants WHERE definition=$id AND actor=$actor AND can_edit >= $edit
+        ));
+        """;
     private readonly string connectionString;
 
     internal BenchDefinitionStore(string path, Guid authority)
@@ -87,6 +92,21 @@ internal sealed class BenchDefinitionStore
         return Find(db, transaction, actor, id, edit: false);
     }
 
+    internal string? ReadReleaseRevision(Guid actor, Guid id)
+    {
+        using var db = Open(timeout: 1);
+        using var transaction = db.BeginTransaction(deferred: true);
+        CheckAuthority(db, transaction);
+        using var read = Command(db, transaction, "SELECT revision FROM definitions " + Readable,
+            ("$id", id), ("$actor", actor), ("$edit", 0));
+        return read.ExecuteScalar() switch
+        {
+            string revision => revision,
+            null => null,
+            _ => throw new InvalidDataException("A stored Bench release revision did not match its contract.")
+        };
+    }
+
     internal Result<BenchDefinition> Edit(Guid actor, Guid id, string expectedRevision, BenchContent content)
     {
         using var db = Open();
@@ -132,12 +152,8 @@ internal sealed class BenchDefinitionStore
 
     private BenchDefinition? Find(SqliteConnection db, SqliteTransaction transaction, Guid actor, Guid id, bool edit)
     {
-        using var read = Command(db, transaction, """
-            SELECT owner, revision, name, rules FROM definitions
-            WHERE id=$id AND (owner=$actor OR EXISTS (
-                SELECT 1 FROM grants WHERE definition=$id AND actor=$actor AND can_edit >= $edit
-            ));
-            """, ("$id", id), ("$actor", actor), ("$edit", edit ? 1 : 0));
+        using var read = Command(db, transaction, "SELECT owner, revision, name, rules FROM definitions " + Readable,
+            ("$id", id), ("$actor", actor), ("$edit", edit ? 1 : 0));
         using var row = read.ExecuteReader();
         if (!row.Read()) return null;
         try
@@ -164,9 +180,10 @@ internal sealed class BenchDefinitionStore
             throw new InvalidDataException("The definition store belongs to a different authority.");
     }
 
-    private SqliteConnection Open()
+    private SqliteConnection Open(int? timeout = null)
     {
         var db = new SqliteConnection(connectionString);
+        if (timeout is { } seconds) db.DefaultTimeout = seconds;
         try { db.Open(); return db; }
         catch { db.Dispose(); throw; }
     }

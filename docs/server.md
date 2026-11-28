@@ -78,6 +78,38 @@ An unavailable store returns `503` without queuing an edit; an unreachable
 listener is a transport failure, not a local fallback. When a reply is lost,
 read the definition again before deciding whether to send another write.
 
+### Typed Bench membership
+
+The consuming-server resolver accepts an authenticated actor, the issuing
+authority and Bench ID, and separate workspace exclusions. The owner supplies
+the actor's admitted Core connections and any exact binding for each rule's
+resource scope. A binding is not provider authorization and never falls back
+to another connection. Without a binding, exactly one eligible connection is
+required.
+
+The resolver returns current membership only after every rule has completed and
+definition revision, routing, and access have been rechecked. Membership is a
+set of item keys, not provider payloads. Complete empty membership is success;
+partial provider results never return item keys. Before dispatching each
+capture-only provider read, the Core adapter verifies the same binding or sole
+eligible route still applies. After refreshing the definition, the resolver
+revalidates exact item access and saved-query access and membership; item access
+alone does not grant access to a saved query. After those checks, a bounded
+local release witness rechecks the actor's access and exact definition revision
+without another remote refresh or a write lock. These are independent checks,
+not an atomic transaction across the definition authority and providers. An
+authority adapter that can only fetch definitions, such as a remote GET-only
+client, cannot release membership without equivalent release evidence.
+
+Definition caching is optional and disabled by default. A consuming owner may
+supply a bounded cache with a current actor-and-definition eligibility policy.
+An outage may then expose the actor's last-known definition and observation
+time, but evaluating it requires an explicit request for its exact revision.
+Successful evaluation remains last-known and requires current provider access
+and a final local check of the exact cached observation and its eligibility.
+Missing or denied definitions never fall back. This typed capability does not
+add an HTTP or Canvas route.
+
 ### Isolated execution-owner qualification (Windows)
 
 `eng\Test-ExecutionOwner.ps1` runs against build outputs, not an installed server.

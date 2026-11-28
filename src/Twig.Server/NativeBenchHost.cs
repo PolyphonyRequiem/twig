@@ -105,7 +105,7 @@ public static partial class NativeBenchHost
             var host = $"{(options.Certificate is null ? "127.0.0.1" : "localhost")}:{context.Connection.LocalPort}";
             var origin = context.Request.Headers.Origin.ToString();
             var bootstrap = (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method))
-                && context.Request.Path.Value is "/" or "/canvas" or "/app.js" or "/style.css"
+                && context.Request.Path.Value is "/" or "/canvas" or "/app.js" or "/canvas-entry.js" or "/style.css"
                     or "/view-model.js" or "/item-detail.js" or "/assignee-profiles.js" or "/item-editor.js" or "/editor-drafts.js" or "/connection-setup.js" or "/vendor/purify.es.mjs" or "/vendor/marked.esm.js"
                     or "/icons.css";
             if (context.Request.Host.Value != host || !bootstrap && (origin.Length != 0 && origin != $"{context.Request.Scheme}://{host}"
@@ -628,7 +628,7 @@ public static partial class NativeBenchHost
         MapSetup(app, connectionSetup, panel, sessions, updates, (context, id) => Authorize(context, id, true));
         MapRepositories(app, panel, sessions, updates, connectionSetup, (context, id) => Authorize(context, id, true));
         var root = options.WebRoot ?? Path.Combine(AppContext.BaseDirectory, "wwwroot");
-        foreach (var route in new[] { "/", "/canvas", "/app.js", "/style.css", "/view-model.js", "/item-detail.js", "/assignee-profiles.js", "/item-editor.js", "/editor-drafts.js", "/connection-setup.js",
+        foreach (var route in new[] { "/", "/canvas", "/app.js", "/canvas-entry.js", "/style.css", "/view-model.js", "/item-detail.js", "/assignee-profiles.js", "/item-editor.js", "/editor-drafts.js", "/connection-setup.js",
             "/vendor/purify.es.mjs", "/vendor/marked.esm.js", "/icons.css" })
         {
             var assetRoute = app.MapMethods(route, ["GET", "HEAD"], async (HttpContext context) =>

@@ -29,7 +29,7 @@ public sealed class CanvasPackageTests : IDisposable
         if (!OperatingSystem.IsWindows()) return;
 
         var assets = Path.Combine(root, "canvas");
-        if (configurePackage) Select(assets, new string('a', 40), "configured Canvas");
+        if (configurePackage) Select(assets, new string('a', 40), "configured Canvas", includeEntry: true);
         var looseFiles = Directory.CreateDirectory(Path.Combine(root, "loose")).FullName;
         File.WriteAllText(Path.Combine(looseFiles, "native-index.html"), "unverified file");
         var gateway = new NativeSourceGateway();
@@ -50,7 +50,7 @@ public sealed class CanvasPackageTests : IDisposable
         await app.StartAsync();
         using var anonymous = Client(false);
 
-        foreach (var path in new[] { "/", "/canvas", "/app.js", "/vendor/purify.es.mjs" })
+        foreach (var path in new[] { "/", "/canvas", "/app.js", "/canvas-entry.js", "/vendor/purify.es.mjs" })
         {
             using var response = await anonymous.GetAsync(path);
             response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
@@ -66,6 +66,10 @@ public sealed class CanvasPackageTests : IDisposable
             page.Headers.GetValues("Content-Security-Policy").Single().ShouldContain("connect-src 'self'");
             (await page.Content.ReadAsStringAsync()).ShouldBe("configured Canvas");
             (await owner.GetStringAsync("/app.js")).ShouldBe("configured Canvas");
+            using var entry = await owner.GetAsync("/canvas-entry.js");
+            entry.StatusCode.ShouldBe(HttpStatusCode.OK);
+            entry.Content.Headers.ContentType?.MediaType.ShouldBe("text/javascript");
+            (await entry.Content.ReadAsStringAsync()).ShouldBe("configured Canvas");
         }
         else
         {
@@ -111,6 +115,7 @@ public sealed class CanvasPackageTests : IDisposable
         var state = await client.GetStringAsync(sessionPath);
         Select(assets, new string('a', 40), "first");
         (await client.GetStringAsync("/")).ShouldBe("first");
+        (await client.GetAsync("/canvas-entry.js")).StatusCode.ShouldBe(HttpStatusCode.NotFound);
         Select(assets, new string('b', 40), "second");
         (await client.GetStringAsync("/")).ShouldBe("second");
         (await client.GetStringAsync(sessionPath)).ShouldBe(state);
@@ -137,11 +142,12 @@ public sealed class CanvasPackageTests : IDisposable
         Should.Throw<InvalidDataException>(() => CanvasAssets.Read(root, "native-index.html"));
     }
 
-    private static void Select(string installation, string version, string text, string? fault = null)
+    private static void Select(string installation, string version, string text, string? fault = null, bool includeEntry = false)
     {
         var package = Path.Combine(installation, "versions", version);
         var entries = new List<(string Path, string Hash)>();
-        foreach (var file in CanvasAssets.RequiredFiles)
+        var files = includeEntry ? CanvasAssets.RequiredFiles.Append(@"wwwroot\canvas-entry.js") : CanvasAssets.RequiredFiles;
+        foreach (var file in files)
         {
             var path = Path.Combine(package, file.Replace('\\', Path.DirectorySeparatorChar));
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);

@@ -18,11 +18,19 @@ internal interface IReviewedSeedDispatch
 
 internal sealed partial class CoreWorkspace
 {
+    // Typed seed captures are bare revision UUIDs; legacy review captures bind content or a capture list.
+    private static bool IsReviewedSeedPlan(Plan plan)
+        => plan.Operations is [{ Kind: OpKind.Create, Item.IsLocal: true }]
+            && plan.Review is { } review && Guid.TryParseExact(review.Capture, "D", out var revision) && revision != Guid.Empty;
+
+    private static Error SeedPublicationOwnerOnly()
+        => new(ErrorCode.Conflict, "Use the typed seed publication handle to observe this original; generic recovery cannot resume or settle it.");
+
     internal static string? ReviewedSeedCapture(RetainedItem draft)
         => draft is Seed { CaptureRevision: { } revision } && revision != Guid.Empty ? revision.ToString("D") : null;
 
     internal Task<Result<bool>> SettleReviewedSeedAsync(Plan plan, CancellationToken ct)
-        => plan.Review is { } review && plan.Operations is [{ Kind: OpKind.Create } create]
+        => IsReviewedSeedPlan(plan) && plan.Review is { } review && plan.Operations is [var create]
             ? SettleVerifiedDraftsAsync(plan, [new(create.Item, review.Capture)], ReviewedSeedCapture, ct)
             : Task.FromResult(Result<bool>.Fail(ErrorCode.Indeterminate, "Settlement requires the exact original seed review."));
 

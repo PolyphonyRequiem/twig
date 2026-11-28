@@ -731,7 +731,7 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
         foreach (var row in captured.Value.Journal.OrderByDescending(row => row.Status == OpStatus.Verified))
         {
             var plan = captured.Value.Plans.Single(plan => plan.Digest == row.Digest);
-            if (plan.Operations[row.Operation].Kind != OpKind.Create || row.Status == OpStatus.Planned
+            if (IsReviewedSeedPlan(plan) || plan.Operations[row.Operation].Kind != OpKind.Create || row.Status == OpStatus.Planned
                 || row.DefinitivelyHadNoEffect) continue;
             if (row.Status is OpStatus.Applied or OpStatus.Applying
                 || connection.Provider.Value == "ado" && row.CanRecheckAcknowledgedCreate)
@@ -762,7 +762,9 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
             var mapping = current.Value.Mappings.SingleOrDefault(mapping => mapping.Local == draft.Key);
             if (mapping is null) continue;
             var row = current.Value.Journal.Single(entry => entry.Digest == mapping.PlanDigest && entry.Operation == mapping.Operation);
-            var op = current.Value.Plans.Single(plan => plan.Digest == row.Digest).Operations[row.Operation];
+            var plan = current.Value.Plans.Single(plan => plan.Digest == row.Digest);
+            if (IsReviewedSeedPlan(plan)) continue;
+            var op = plan.Operations[row.Operation];
             if (row.Status != OpStatus.Verified || op.Item != draft.Key || op.Type != draft.Type || !op.Fields.Equals(draft.Fields)
                 || op.Other != draft.Parent || op.Relation != draft.ParentRelation || op.Resource != draft.Resource
                 || !op.Links.SequenceEqual(draft.Links))
@@ -1067,10 +1069,14 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
     }
     internal Task<Result<CoreExecution>> ApplyAsync(Plan plan, CancellationToken ct, bool deferSeedDelivery = false,
         OriginalUpdate? original = null, IOriginalUpdateBarrier? barrier = null, Func<ItemKey, Task<Result<bool>>>? admitCapture = null)
-        => original is not null && original.Plan.Digest != plan.Digest
-            ? Task.FromResult(Result<CoreExecution>.Fail(ErrorCode.Conflict, "Unsupported original update binding."))
-            : ApplyCoreAsync(plan, ct, deferSeedDelivery, original is null ? null
-                : new(original.Attempt, original.Identity.Review, OwnsTargetClaims: true), barrier, admitCapture);
+    {
+        if (IsReviewedSeedPlan(plan))
+            return Task.FromResult(Result<CoreExecution>.Fail(SeedPublicationOwnerOnly()));
+        if (original is not null && original.Plan.Digest != plan.Digest)
+            return Task.FromResult(Result<CoreExecution>.Fail(ErrorCode.Conflict, "Unsupported original update binding."));
+        return ApplyCoreAsync(plan, ct, deferSeedDelivery, original is null ? null
+            : new(original.Attempt, original.Identity.Review, OwnsTargetClaims: true), barrier, admitCapture);
+    }
 
     private sealed record OriginalExecution(Guid Attempt, Guid Review, bool OwnsTargetClaims);
 
@@ -1179,6 +1185,7 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
 
     internal Task<Result<bool>> DeliverVerifiedSeedAsync(Plan plan, int ordinal, StoreSnapshot snapshot, CancellationToken ct)
     {
+        if (IsReviewedSeedPlan(plan)) return Task.FromResult(Result<bool>.Fail(SeedPublicationOwnerOnly()));
         var op = plan.Operations[ordinal];
         if (sharedBenches is null || op.Kind != OpKind.Create) return Task.FromResult(Result<bool>.Ok(false));
         var target = snapshot.VerifiedSeedTarget(connection, op.Item, plan.Digest, ordinal);

@@ -1229,7 +1229,8 @@ local settlement separately. Only the exact original attempt's verified
 mapping can settle the exact reviewed seed revision. Restaging the same
 content does not restore that revision. Missing or contradictory proof leaves
 the seed unresolved. Observation never resends, matches titles, or reads or
-updates a Bench.
+updates a Bench. Legacy seed reconciliation skips typed submissions; use the
+original handle to observe them.
 
 `IProvider` exposes discovery, query, explicit-key read, apply of **one operation**, and
 verification. Query/read envelopes carry item and relationship observations, continuation

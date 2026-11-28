@@ -145,6 +145,45 @@ public sealed class SeedPublicationTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReconcileDefersToOriginalObservationAndPreservesTheNewerSeed(bool observed)
+    {
+        await using var fixture = await Fixture.OpenAsync();
+        var handle = (await fixture.Send("prepare")).Handle.ShouldNotBeNull();
+        await fixture.SubmitAndLoseReply(handle);
+        await fixture.ChangeSeedTitle("newer local intent");
+        await fixture.ChangeSeedTitle("same title");
+        if (observed)
+            (await fixture.Send("observe", handle)).Observation.ShouldNotBeNull().Settlement.ShouldBe("preserved");
+        var reads = fixture.Mirror.Reads;
+
+        (await fixture.ReconcileSeeds()).ShouldBe(0);
+        fixture.Mirror.Reads.ShouldBe(reads);
+        (await fixture.SeedRetained()).ShouldBeTrue();
+        var original = (await fixture.Send("observe", handle)).Observation.ShouldNotBeNull();
+        original.PublishedKey.ShouldNotBeNull().Id.ShouldBe(fixture.OriginalIssuedId);
+        original.Settlement.ShouldBe("preserved");
+        fixture.Mirror.Attempts.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task ReconcileStillSettlesAnIndependentLegacyCreate()
+    {
+        await using var fixture = await Fixture.OpenAsync();
+        var handle = (await fixture.Send("prepare")).Handle.ShouldNotBeNull();
+        await fixture.SubmitAndLoseReply(handle);
+        var legacy = await fixture.CreateVerifiedLegacySeed();
+
+        (await fixture.ReconcileSeeds()).ShouldBe(1);
+        (await fixture.ReadSeed(legacy)).ShouldBeNull();
+        (await fixture.SeedRetained()).ShouldBeTrue();
+        var original = (await fixture.Send("observe", handle)).Observation.ShouldNotBeNull();
+        original.PublishedKey.ShouldNotBeNull().Id.ShouldBe(fixture.OriginalIssuedId);
+        original.Settlement.ShouldBe("settled");
+    }
+
+    [Theory]
     [InlineData("submit", null, 1, "invalid-request")]
     [InlineData("observe", "00000000-0000-0000-0000-000000000000", 1, "invalid-request")]
     [InlineData("prepare", "12345678-1234-1234-1234-123456789012", 1, "invalid-request")]
@@ -278,8 +317,22 @@ public sealed class SeedPublicationTests
 
         internal async Task<bool> SeedRetained() => await ReadSeed() is not null;
 
-        internal async Task<Seed?> ReadSeed()
-            => Require(await workspace.SnapshotAsync(timeout.Token)).RetainedItems.OfType<Seed>().SingleOrDefault(value => value.Key == seed.Key);
+        internal async Task<int> ReconcileSeeds()
+            => Require(await workspace.ReconcileSeedsAsync(timeout.Token));
+
+        internal async Task<Seed?> ReadSeed(ItemKey? key = null)
+            => Require(await workspace.SnapshotAsync(timeout.Token)).RetainedItems.OfType<Seed>()
+                .SingleOrDefault(value => value.Key == (key ?? seed.Key));
+
+        internal async Task<ItemKey> CreateVerifiedLegacySeed()
+        {
+            var legacy = Require(await workspace.StageSeedAsync(seed.Type,
+                seed.Fields.Set(NativeProvider.Title, FieldValue.String("legacy seed")), timeout.Token));
+            var preview = Require(await workspace.PreviewDraftAsync(legacy.Key, timeout.Token));
+            var result = Require(await workspace.ApplyAsync(preview.Plan.ShouldNotBeNull(), timeout.Token));
+            result.EffectsVerified.ShouldBeTrue(result.Error?.Message);
+            return legacy.Key;
+        }
 
         internal async Task<WorkItem> ReadCreatedItem()
             => Require(await provider.ReadAsync(provider.Connection,

@@ -65,7 +65,8 @@ internal sealed partial class CoreWorkspace
 
     internal Task<Result<bool>> SettleVerifiedDraftsAsync(Plan plan,
         ImmutableArray<NativeVerifiedDraftReference> captures, CancellationToken ct)
-        => SettleVerifiedDraftsAsync(plan, captures, DraftFingerprint, ct);
+        => IsReviewedSeedPlan(plan) ? Task.FromResult(Result<bool>.Fail(SeedPublicationOwnerOnly()))
+            : SettleVerifiedDraftsAsync(plan, captures, DraftFingerprint, ct);
 
     private async Task<Result<bool>> SettleVerifiedDraftsAsync(Plan plan,
         ImmutableArray<NativeVerifiedDraftReference> captures, Func<RetainedItem, string?> identify, CancellationToken ct)

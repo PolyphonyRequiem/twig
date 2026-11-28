@@ -86,6 +86,7 @@ if (args is ["server", ..])
 }
 
 if (args is ["update" or "seed", ..] or ["plan", "observe" or "continue" or "abandon-unadmitted", ..]
+    && !ProgressiveHelp.IsHelpRequest(args)
     && Environment.GetEnvironmentVariable("TWIG_OWNER_FIXTURE_ID") is not null)
 {
     Environment.ExitCode = await Twig.ServerCommandClient.ExecuteAsync(args);

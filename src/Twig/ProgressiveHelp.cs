@@ -6,6 +6,10 @@ using ConsoleAppFramework;
 /// </summary>
 internal static class ProgressiveHelp
 {
+    private const string AvailabilityNotice =
+        "Help shows syntax, not runtime availability. Installed server-dispatched commands are held pending cold cutover; "
+        + "an explicitly selected fixture owner admits only its supported routes.";
+
     internal static void ShowRoot(TextWriter? output = null)
     {
         output ??= Console.Out;
@@ -14,14 +18,15 @@ internal static class ProgressiveHelp
 
 Usage: twig <command> [options]
 
-  Start here:  server start, init
-  Find work:   show, query, bench
-  Draft work:  seed, plan
+  Inspect server:  server status, server --help
+  Find work:       show, query, bench
+  Draft work:      seed, plan
 
   twig <command> --help   Options and examples
-  twig --help-all         Command catalog
+  twig --help-all         Offline syntax catalog
   twig --skill            Agent guidance
 """);
+        output.WriteLine(AvailabilityNotice);
     }
 
     /// <summary>
@@ -32,10 +37,12 @@ Usage: twig <command> [options]
     {
         if (args.Length == 1 && args[0] == "--help-all")
         {
-            Console.WriteLine("Commands (retained Core and native host):");
+            Console.WriteLine("Generated command syntax:");
             foreach (var row in ReadCatalog(CaptureGeneratedHelp(generatedHelp, ["--help"])))
                 Console.WriteLine($"  {string.Join('|', row.Names),-34} {row.Description}");
             Console.WriteLine("Run 'twig <command> --help' for options and examples.");
+            Console.WriteLine("Run 'twig server --help' for server lifecycle syntax.");
+            Console.WriteLine(AvailabilityNotice);
             return true;
         }
 
@@ -100,14 +107,15 @@ Usage: twig <command> [options]
             Console.WriteLine();
             Console.WriteLine($"Run 'twig {command} <command> --help' for detailed usage.");
         }
-        Console.WriteLine("Run 'twig --help-all' for the complete command catalog.");
+        Console.WriteLine("Run 'twig --help-all' for the offline syntax catalog.");
+        Console.WriteLine(AvailabilityNotice);
         return true;
     }
 
     /// <summary>
     /// Compact unknown-command message. Deliberately does NOT print a command
     /// catalog: `twig --help` is the task-oriented overview and `twig --help-all`
-    /// carries every declaration. Duplicating either here would drift.
+    /// shows the generated syntax catalog. Duplicating either here would drift.
     /// Called both from <see cref="TryShow"/>'s unknown branch and from
     /// <c>Program.cs</c>'s pre-routing unknown guard.
     /// </summary>
@@ -115,7 +123,7 @@ Usage: twig <command> [options]
     {
         stderr ??= Console.Error;
         stderr.WriteLine($"Unknown command: '{command}'");
-        stderr.WriteLine("Run 'twig --help' for the task-oriented overview, or 'twig --help-all' for the complete catalog.");
+        stderr.WriteLine("Run 'twig --help' for the task-oriented overview, or 'twig --help-all' for the offline syntax catalog.");
     }
 
     internal static bool IsHelpRequest(string[] args)

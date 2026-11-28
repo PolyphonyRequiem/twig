@@ -10,6 +10,7 @@ mutates: none
 
 ```sh
 twig --help
+twig --help-all
 twig plan --help
 twig plan apply --help
 twig help bench rules
@@ -24,8 +25,9 @@ supplies behavior/effects/failures. Some retained declarations/examples still
 describe retired options, so the [current catalog](../README.md) and actual
 admission boundary take precedence.
 
-**Known limitation:** the current guard refuses `--help-all`, despite its root
-help advertisement. Use group/leaf help, not that escape hatch.
+`--help-all` lists generated command syntax without checking runtime availability.
+Installed server execution is held pending cold cutover, and an explicitly
+selected fixture owner admits only its supported routes.
 `--skill` prints the executable-matched foundation and optional
 `operations`, `changes` or `presentation` reference. Bundled older presenter
 guidance cannot qualify retired captured UI/preview flags.
@@ -40,5 +42,5 @@ companions or executes the requested work operation.
 
 ## Failure modes
 
-Unknown commands/topics and the current `--help-all` refusal return nonzero.
+Unknown commands/topics return nonzero.
 An option following `--` remains argument data, not a help request.

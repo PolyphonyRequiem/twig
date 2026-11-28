@@ -29,7 +29,10 @@ See [authentication](features/authentication.md).
 
 ### GitHub
 
-Use `gh auth login` separately, then name the account:
+The [installed execution v2 hold](architecture/cold-cutover-qualification.md)
+applies to this flow. Neither a regular source build nor an isolated
+qualification owner makes `init` runnable. After activation, the intended flow
+is to use `gh auth login` separately, then name the account:
 
 ```sh
 twig init --provider github --host github.com --repository owner/repo --account my-account

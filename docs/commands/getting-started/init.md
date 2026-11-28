@@ -37,6 +37,9 @@ delete, reauthenticate or rebind, and init refuses existing state.
 
 ## Synopsis
 
+The GitHub example below describes the handler after activation, not a way to
+run it during the [installed execution v2 hold](../../architecture/cold-cutover-qualification.md).
+
 ```sh
 twig init
 twig init <org> <project>
@@ -80,9 +83,10 @@ metadata, creates the new store and records its native connection pin. It writes
 only the worktree attachment/registry metadata required by that binding owner;
 it does not materialize profile, primary-scope or claim business state.
 
-For GitHub, sign in with `gh` separately. During fresh setup, an explicit
-`--account` registers the host/repository and binds the named account on this
-device before creating the workspace. The registration and binding can remain
+For GitHub, sign in with `gh` separately. After activation, an explicit
+`--account` tells the fresh setup handler to register the host/repository and
+bind the named account on this device before creating the workspace. The
+registration and binding can remain
 if workspace initialization fails. If you omit `--account`, `init` requires
 an existing local binding. To pre-provision it, use
 `connection add --provider github` and `connection bind --account <account>`

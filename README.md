@@ -55,26 +55,26 @@ interactive sign-in. Azure CLI is not required.
 
 ### GitHub
 
-Sign in using `gh auth login` first. In the source tree, `init` with an explicit
-account registers the connection and binds that account locally before
-initializing the worktree:
+**Not runnable today:** the
+[installed execution v2 hold](docs/architecture/cold-cutover-qualification.md)
+remains in effect. A regular source build does not bypass the hold, and the
+isolated qualification owner does not admit `init`.
 
-```sh
-twig init --provider github --host github.com --repository owner/repo --account my-account
-twig show 42 --refresh
-```
-
-Twig uses the named account, not the active `gh` account or ambient tokens.
-This source-tree recipe does not lift the
-[installed execution v2 hold](docs/architecture/cold-cutover-qualification.md).
+After activation, the intended fresh-worktree flow is to sign in separately
+with `gh auth login`, then use
+`twig init --provider github --host github.com --repository owner/repo --account my-account`.
+The init handler registers the connection and binds the named account locally
+before initializing the worktree. It does not use the active `gh` account or
+ambient tokens instead.
 
 GitHub support is deliberately narrower than ADO: queries are bounded, writes
 are observed-non-atomic, and external workflow rules are not discovered.
 See [provider differences](docs/getting-started.md#provider-differences).
 
-To pre-provision a connection outside a worktree, use
-[`twig connection add` and `twig connection bind`](docs/commands/system/auth-login.md).
-With a matching `twig.json` and pre-provisioned binding, run just `twig init`.
+The separate pre-provisioning workflow uses
+[`twig connection add` and `twig connection bind`](docs/commands/system/auth-login.md)
+outside a worktree. After activation, a matching `twig.json` and pre-provisioned
+binding let you omit the arguments to `twig init`.
 Keep the manifest unchanged: it declares provider dimensions, not a
 contributor's credential or a device-local ID.
 `twig connection list` lists all registrations through the server, regardless of

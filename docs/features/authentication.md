@@ -65,7 +65,9 @@ the registered connection's selection. The last login is not a selection.
 
 ## GitHub
 
-Enroll the account using `gh` separately, then initialize with its exact name:
+The [installed execution v2 hold](../architecture/cold-cutover-qualification.md)
+applies. After activation, the intended flow is to sign in with `gh` separately,
+then initialize with the exact account name:
 
 ```sh
 twig init --provider github --host github.com --repository owner/repo --account my-account

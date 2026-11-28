@@ -94,13 +94,19 @@ partial provider results never return item keys. Before dispatching each
 capture-only provider read, the Core adapter verifies the same binding or sole
 eligible route still applies. After refreshing the definition, the resolver
 revalidates exact item access and saved-query access and membership; item access
-alone does not grant access to a saved query.
+alone does not grant access to a saved query. After those checks, a bounded
+local release witness rechecks the actor's access and exact definition revision
+without another remote refresh or a write lock. These are independent checks,
+not an atomic transaction across the definition authority and providers. An
+authority adapter that can only fetch definitions, such as a remote GET-only
+client, cannot release membership without equivalent release evidence.
 
 Definition caching is optional and disabled by default. A consuming owner may
 supply a bounded cache with a current actor-and-definition eligibility policy.
 An outage may then expose the actor's last-known definition and observation
 time, but evaluating it requires an explicit request for its exact revision.
-Successful evaluation remains last-known and requires current provider access.
+Successful evaluation remains last-known and requires current provider access
+and a final local check of the exact cached observation and its eligibility.
 Missing or denied definitions never fall back. This typed capability does not
 add an HTTP or Canvas route.
 

@@ -149,4 +149,19 @@ internal sealed class LocalBenchDefinitionSource(BenchDefinitionStore store) : I
 
     public Task<BenchKnownDefinition?> ReadPermittedLastKnownAsync(Guid actor, BenchKey key, CancellationToken ct) =>
         Task.FromResult<BenchKnownDefinition?>(null);
+
+    public Result<string> ReadRevisionForRelease(Guid actor, BenchKey key, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            return key.Authority == store.Authority && store.ReadReleaseRevision(actor, key.Id) is { } revision
+                ? Result<string>.Ok(revision)
+                : Result<string>.Fail(ErrorCode.NotFound, "No accessible Bench matches the key.");
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or SqliteException or UnauthorizedAccessException)
+        {
+            return Result<string>.Fail(ErrorCode.Unavailable, "The definition authority is unavailable.");
+        }
+    }
 }

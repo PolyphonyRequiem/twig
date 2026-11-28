@@ -5,7 +5,7 @@ namespace Twig.Server.Definitions;
 /// <summary>Optional, bounded cache of definitions observed under the exact actor; no provider data is retained.</summary>
 internal sealed class CachedBenchDefinitionSource(
     IBenchDefinitionSource authority,
-    Func<Guid, BenchKey, CancellationToken, Task<bool>> permitsLastKnown,
+    Func<Guid, BenchKey, bool> permitsLastKnown,
     TimeSpan maxAge,
     TimeProvider clock) : IBenchDefinitionSource
 {
@@ -27,11 +27,7 @@ internal sealed class CachedBenchDefinitionSource(
             if (!read.IsSuccess)
             {
                 if (read.Error.Code is ErrorCode.NotFound or ErrorCode.PolicyViolation)
-                {
-                    entries.Remove(slot);
-                    // A read already in flight cannot restore an observation after a withdrawal.
-                    withdrawnThrough = Volatile.Read(ref sequence);
-                }
+                    Withdraw(slot);
                 return read;
             }
             if (maxAge <= TimeSpan.Zero || started <= withdrawnThrough
@@ -44,8 +40,26 @@ internal sealed class CachedBenchDefinitionSource(
         }
     }
 
-    public async Task<BenchKnownDefinition?> ReadPermittedLastKnownAsync(Guid actor, BenchKey key, CancellationToken ct)
+    public Result<string> ReadRevisionForRelease(Guid actor, BenchKey key, CancellationToken ct)
     {
+        var current = authority.ReadRevisionForRelease(actor, key, ct);
+        lock (gate)
+        {
+            var slot = (actor, key);
+            if (!current.IsSuccess && current.Error.Code is ErrorCode.NotFound or ErrorCode.PolicyViolation
+                || current.IsSuccess && entries.TryGetValue(slot, out var entry)
+                    && entry.Observation.Definition.Revision != current.Value)
+                Withdraw(slot);
+        }
+        return current;
+    }
+
+    public Task<BenchKnownDefinition?> ReadPermittedLastKnownAsync(Guid actor, BenchKey key, CancellationToken ct) =>
+        Task.FromResult(ReadPermittedLastKnownForRelease(actor, key, ct));
+
+    public BenchKnownDefinition? ReadPermittedLastKnownForRelease(Guid actor, BenchKey key, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
         var slot = (actor, key);
         Entry entry;
         lock (gate)
@@ -53,11 +67,18 @@ internal sealed class CachedBenchDefinitionSource(
             if (!entries.TryGetValue(slot, out var candidate) || Expired(candidate)) return null;
             entry = candidate;
         }
-        if (!await permitsLastKnown(actor, key, ct)) return null;
+        if (!permitsLastKnown(actor, key)) return null;
         ct.ThrowIfCancellationRequested();
         lock (gate)
             return entries.TryGetValue(slot, out var latest) && ReferenceEquals(latest, entry) && !Expired(entry)
                 ? entry.Observation : null;
+    }
+
+    private void Withdraw((Guid Actor, BenchKey Key) slot)
+    {
+        entries.Remove(slot);
+        // A read already in flight cannot restore an observation after a withdrawal.
+        withdrawnThrough = Volatile.Read(ref sequence);
     }
 
     private bool Expired(Entry entry) => clock.GetElapsedTime(entry.Timestamp) >= maxAge;

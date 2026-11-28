@@ -97,6 +97,38 @@ public sealed class BenchMembershipTests
     }
 
     [Theory]
+    [InlineData(true, "NotFound")]
+    [InlineData(false, "Changed")]
+    public async Task DefinitionChangesDuringFinalItemValidationPreventRelease(bool withdrawn, string reason)
+    {
+        var fixture = new Fixture(("include", "pin", "1"));
+        fixture.ReadPage = (_, _, _) => Page(null, 1);
+        fixture.ValidateItems = _ =>
+        {
+            fixture.Definition = withdrawn
+                ? Result<BenchDefinition>.Fail(ErrorCode.NotFound, "definition withdrawn")
+                : Result<BenchDefinition>.Ok(fixture.Definition.Value with { Revision = "rev2" });
+            return Result<bool>.Ok(true);
+        };
+
+        var result = await fixture.Resolver.ResolveAsync(fixture.Actor, fixture.Key, [], default);
+
+        result.ShouldBeOfType<Membership.Refused>().Reason.ToString().ShouldBe(reason);
+    }
+
+    [Fact]
+    public async Task AnAsyncOnlyAuthorityCanServeDefinitionsButCannotReleaseMembership()
+    {
+        var fixture = new Fixture(("include", "pin", "1"));
+        fixture.ReadPage = (_, _, _) => Page(null, 1);
+        var resolver = new BenchResolver(new AsyncOnlyDefinitionSource(fixture), fixture);
+
+        (await resolver.ReadDefinitionAsync(fixture.Actor, fixture.Key, default)).ShouldBeOfType<BenchDefinitionRead.Current>();
+        (await resolver.ResolveAsync(fixture.Actor, fixture.Key, [], default))
+            .ShouldBe(new Membership.Refused(BenchFailure.Unavailable));
+    }
+
+    [Theory]
     [InlineData("no-route", "Unresolved")]
     [InlineData("ambiguous", "Ambiguous")]
     [InlineData("denied-binding", "Denied")]
@@ -208,7 +240,7 @@ public sealed class BenchMembershipTests
         var reads = 0;
         var permitted = true;
         var observedAt = DateTimeOffset.UtcNow;
-        var cached = new CachedBenchDefinitionSource(fixture, (_, _, _) => Task.FromResult(permitted),
+        var cached = new CachedBenchDefinitionSource(fixture, (_, _) => permitted,
             TimeSpan.FromMinutes(5), new Clock(observedAt));
         var resolver = new BenchResolver(cached, fixture);
         (await resolver.ReadDefinitionAsync(fixture.Actor, fixture.Key, default)).ShouldBeOfType<BenchDefinitionRead.Current>();
@@ -232,7 +264,14 @@ public sealed class BenchMembershipTests
         fixture.Authorize = _ => Result<bool>.Ok(false);
         (await resolver.ResolveLastKnownAsync(fixture.Actor, fixture.Key, "rev1", [], default))
             .ShouldBe(new Membership.Refused(BenchFailure.Denied));
-        permitted = false;
+        fixture.Authorize = _ => Result<bool>.Ok(true);
+        fixture.ValidateItems = _ =>
+        {
+            permitted = false;
+            return Result<bool>.Ok(true);
+        };
+        (await resolver.ResolveLastKnownAsync(fixture.Actor, fixture.Key, "rev1", [], default))
+            .ShouldBe(new Membership.Refused(BenchFailure.Unavailable));
         (await resolver.ReadDefinitionAsync(fixture.Actor, fixture.Key, default))
             .ShouldBe(new BenchDefinitionRead.Refused(BenchFailure.Unavailable));
     }
@@ -243,7 +282,7 @@ public sealed class BenchMembershipTests
     public async Task AuthorityDenialOrDeletionNeverFallsBackAndRetiresTheOldObservation(bool missing, string expected)
     {
         var fixture = new Fixture(("include", "pin", "1"));
-        var cache = new CachedBenchDefinitionSource(fixture, (_, _, _) => Task.FromResult(true),
+        var cache = new CachedBenchDefinitionSource(fixture, (_, _) => true,
             TimeSpan.FromMinutes(5), TimeProvider.System);
         var resolver = new BenchResolver(cache, fixture);
         (await resolver.ReadDefinitionAsync(fixture.Actor, fixture.Key, default)).ShouldBeOfType<BenchDefinitionRead.Current>();
@@ -262,6 +301,7 @@ public sealed class BenchMembershipTests
     [InlineData("binding-replaced")]
     [InlineData("sole-became-ambiguous")]
     [InlineData("sole-became-explicit")]
+    [InlineData("sqlite-definition-revised")]
     public async Task LocalOwnerReadsOnlyThroughTheUnchangedSelectedRoute(string scenario)
     {
         var root = Path.Combine(Path.GetTempPath(), $"twig-membership-{Guid.NewGuid():N}");
@@ -313,7 +353,7 @@ public sealed class BenchMembershipTests
             var initial = new CoreBenchAdmissions(scenario == "binding-replaced" ? connection : null, [admitted]);
             var changed = scenario switch
             {
-                "stable" => initial,
+                "stable" or "sqlite-definition-revised" => initial,
                 "binding-replaced" => new(otherConnection, [admitted, other]),
                 "sole-became-ambiguous" => new(null, [admitted, other]),
                 "sole-became-explicit" => new(connection, [admitted]),
@@ -323,7 +363,11 @@ public sealed class BenchMembershipTests
             var realProvider = new CoreBenchMembershipProvider((requestActor, resource, _) => Task.FromResult(
                 Result<CoreBenchAdmissions>.Ok(requestActor == actor && resource == selector.Resource ? live : new(null, []))));
             var resolver = new BenchResolver(new LocalBenchDefinitionSource(authority),
-                new DuringRead(realProvider, () => live = changed, () => live = initial));
+                new ProviderProbe(realProvider, () => live = changed, () => live = initial, () =>
+                {
+                    if (scenario == "sqlite-definition-revised")
+                        authority.Edit(actor, definition.Id, definition.Revision, new("Changed", [selector])).IsSuccess.ShouldBeTrue();
+                }));
 
             var resolved = await resolver.ResolveAsync(actor, key, [], default);
             if (scenario == "stable") resolved.ShouldBeOfType<Membership.Current>().Members.ShouldBe([item]);
@@ -355,14 +399,26 @@ public sealed class BenchMembershipTests
         public override DateTimeOffset GetUtcNow() => now;
     }
 
-    private sealed class DuringRead(IBenchMembershipProvider provider, Action change, Action restore) : IBenchMembershipProvider
+    private sealed class AsyncOnlyDefinitionSource(IBenchDefinitionSource source) : IBenchDefinitionSource
+    {
+        public Task<Result<BenchDefinition>> ReadAsync(Guid actor, BenchKey key, CancellationToken ct) =>
+            source.ReadAsync(actor, key, ct);
+        public Task<BenchKnownDefinition?> ReadPermittedLastKnownAsync(Guid actor, BenchKey key, CancellationToken ct) =>
+            source.ReadPermittedLastKnownAsync(actor, key, ct);
+    }
+
+    private sealed class ProviderProbe(IBenchMembershipProvider provider, Action change, Action restore, Action validate)
+        : IBenchMembershipProvider
     {
         public Task<Result<BenchRoutes>> RoutesAsync(Guid actor, BenchResource resource, CancellationToken ct) =>
             provider.RoutesAsync(actor, resource, ct);
         public Task<Result<bool>> AuthorizeAsync(Guid actor, SelectedBenchRoute route, CancellationToken ct) =>
             provider.AuthorizeAsync(actor, route, ct);
-        public Task<Result<bool>> ValidateItemsAsync(Guid actor, SelectedBenchRoute route, ImmutableArray<ItemKey> keys, CancellationToken ct) =>
-            provider.ValidateItemsAsync(actor, route, keys, ct);
+        public Task<Result<bool>> ValidateItemsAsync(Guid actor, SelectedBenchRoute route, ImmutableArray<ItemKey> keys, CancellationToken ct)
+        {
+            validate();
+            return provider.ValidateItemsAsync(actor, route, keys, ct);
+        }
         public async Task<Result<QueryPage>> ReadAsync(Guid actor, SelectedBenchRoute route, BenchSelector selector,
             string? continuation, CancellationToken ct)
         {
@@ -404,6 +460,8 @@ public sealed class BenchMembershipTests
         }
         public Task<BenchKnownDefinition?> ReadPermittedLastKnownAsync(Guid actor, BenchKey key, CancellationToken ct) =>
             Task.FromResult<BenchKnownDefinition?>(null);
+        public Result<string> ReadRevisionForRelease(Guid actor, BenchKey key, CancellationToken ct) => Definition.IsSuccess
+            ? Result<string>.Ok(Definition.Value.Revision) : Result<string>.Fail(Definition.Error);
         public Task<Result<BenchRoutes>> RoutesAsync(Guid actor, BenchResource resource, CancellationToken ct) =>
             Task.FromResult(Result<BenchRoutes>.Ok(Routes));
         public Task<Result<bool>> AuthorizeAsync(Guid actor, SelectedBenchRoute route, CancellationToken ct) =>

@@ -10,6 +10,11 @@ internal interface IBenchDefinitionSource
 {
     Task<Result<BenchDefinition>> ReadAsync(Guid actor, BenchKey key, CancellationToken ct);
     Task<BenchKnownDefinition?> ReadPermittedLastKnownAsync(Guid actor, BenchKey key, CancellationToken ct);
+
+    // Release evidence must be bounded and local; do not block on a remote definition refresh here.
+    Result<string> ReadRevisionForRelease(Guid actor, BenchKey key, CancellationToken ct) =>
+        Result<string>.Fail(ErrorCode.Unsupported, "The definition source cannot provide a release witness.");
+    BenchKnownDefinition? ReadPermittedLastKnownForRelease(Guid actor, BenchKey key, CancellationToken ct) => null;
 }
 
 internal sealed record BenchRoute(Connection Connection, string AdmissionRevision);
@@ -88,7 +93,7 @@ internal sealed class BenchResolver(IBenchDefinitionSource definitions, IBenchMe
         var reason = Failure(current.Error);
         if (reason == BenchFailure.Unavailable
             && await definitions.ReadPermittedLastKnownAsync(actor, key, ct) is { } known
-            && known.Actor == actor && Matches(known.Definition, key) && known.ObservedAt != default)
+            && Matches(known, actor, key))
             return new BenchDefinitionRead.LastKnown(known);
         return new BenchDefinitionRead.Refused(reason);
     }
@@ -236,9 +241,26 @@ internal sealed class BenchResolver(IBenchDefinitionSource definitions, IBenchMe
         var complete = members.OrderBy(item => item.Provider?.Value, StringComparer.Ordinal)
             .ThenBy(item => item.ResourceScope, StringComparer.Ordinal)
             .ThenBy(item => item.NativeId, StringComparer.Ordinal).ToImmutableArray();
+        if (CheckDefinitionForRelease(actor, key, definition.Revision, lastKnown, ct) is { } stale)
+            return Refuse(stale);
+        ct.ThrowIfCancellationRequested();
         return lastKnown is null
             ? new BenchMembership.Current(definition.Revision, complete)
             : new BenchMembership.LastKnown(definition.Revision, lastKnown.ObservedAt, complete);
+    }
+
+    private BenchFailure? CheckDefinitionForRelease(Guid actor, BenchKey key, string revision, BenchKnownDefinition? lastKnown,
+        CancellationToken ct)
+    {
+        var current = definitions.ReadRevisionForRelease(actor, key, ct);
+        if (current.IsSuccess)
+            return lastKnown is null && current.Value == revision ? null : BenchFailure.Changed;
+        if (current.Error.Code == ErrorCode.Unsupported) return BenchFailure.Unavailable;
+        var failure = Failure(current.Error);
+        if (failure != BenchFailure.Unavailable || lastKnown is null) return failure;
+        if (definitions.ReadPermittedLastKnownForRelease(actor, key, ct) is not { } known || !Matches(known, actor, key))
+            return BenchFailure.Unavailable;
+        return known.Definition.Revision == revision && known.ObservedAt == lastKnown.ObservedAt ? null : BenchFailure.Changed;
     }
 
     private async Task<Result<Dictionary<ItemKey, Revision>>> ObserveSelectorAsync(Guid actor, SelectedBenchRoute route,
@@ -282,6 +304,9 @@ internal sealed class BenchResolver(IBenchDefinitionSource definitions, IBenchMe
     private static bool Matches(BenchDefinition definition, BenchKey key) =>
         definition.Authority == key.Authority && definition.Id == key.Id
         && !string.IsNullOrWhiteSpace(definition.Revision) && !definition.Content.Rules.IsDefault;
+
+    private static bool Matches(BenchKnownDefinition observation, Guid actor, BenchKey key) =>
+        observation.Actor == actor && observation.ObservedAt != default && Matches(observation.Definition, key);
 
     private static BenchFailure Failure(Error error) => error.Code switch
     {

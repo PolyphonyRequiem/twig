@@ -19,10 +19,56 @@ independently versioned releases live in this repository. The optional
 [twig-bench-canvas](https://github.com/PolyphonyRequiem/twig-bench-canvas) package
 owns presentation assets and licenses, not the server or its durable authority.
 
-The server serves same-machine Benches, native item reads, local draft/Plan
-workflows, and human-only Canvas Save/Apply on Windows x64. Linux x64 supports the
-headless command host only; there is no HTTP listener or Canvas fallback.
+The installed server serves same-machine Benches, native item reads, local draft/Plan
+workflows, and human-only Canvas Save/Apply on Windows x64. The installed Linux x64
+command host does not serve Canvas.
 Install the server separately from the CLI before running work-item commands.
+
+### Bench definition authority
+
+Run the same `Twig.Server` executable with `--bench-definitions <absolute-config-path>`
+for a standalone definition authority. Use a loopback `listenAddress` for a local
+authority, or an explicitly selected interface and a trusted TLS certificate for a
+shared authority. This role does not load Canvas assets or provider connections, read
+provider work, resolve membership, or run Plans or Actions.
+
+The private JSON configuration has `authority` (a stable nonempty UUID),
+`listenAddress` (an IP literal), `port`, `database` (an absolute SQLite path with an
+existing parent directory), `certificatePfx` (an absolute path), and `actors`, an
+array of `{ "actor": "<stable actor UUID>", "tokenHash": "<SHA-256 hex>" }` entries.
+When needed, supply the PFX password through `TWIG_BENCH_DEFINITION_PFX_PASSWORD`.
+Use an independently assigned authority UUID for each new authority, and retain
+the UUID and database when changing its endpoint. The authority will not open a
+database labeled for another issuer.
+
+Generate a distinct random 32-byte bearer token per admitted actor and authority.
+Encode it as lowercase hexadecimal, and put the lowercase SHA-256 digest of that
+ASCII string in `tokenHash`. Pass the original token only in `Authorization: Bearer`;
+never put it in a URL or store it with definitions. Credential provisioning and TLS
+trust are operator responsibilities. The actor list is loaded at process start.
+
+All paths start at `/api/v1/bench-definitions/{authority}`:
+
+| Method and suffix | Operation |
+| --- | --- |
+| `POST` (no suffix) | Create from `name`, `rules` and optional `grants`. The actor owns the new definition. Each grant names an admitted `actor` and `access` of `read` or `edit`. |
+| `GET /{id}` | Read the authorized definition, including its opaque `revision`. |
+| `PUT /{id}` | Replace `name` and `rules` with the exact previously read `revision`. Owner and grants are unchanged. |
+| `POST /{id}/copy` | Copy the readable source at the supplied `revision` under `name`. It has a new ID, belongs to the caller, and starts private. |
+
+Each rule specifies `effect` (`include` or `exclude`), `provider`, canonical
+`resourceScope`, `kind`, and a `target` when required. For ADO the scope is the
+collection UUID; for GitHub it is the HTTPS API origin; for Twig it is
+`twig://<native-authority-uuid>`. A `pin` uses a provider-issued native item ID.
+An ADO `saved-query` uses its provider-issued query UUID. `all` has no target.
+These are definitions only: a grant does not authorize evaluating any rule.
+Exact opposing selectors are refused; distinct query IDs are not treated as
+equivalent.
+
+Missing or inaccessible keys return `404` and stale revisions return `409`.
+An unavailable store returns `503` without queuing an edit; an unreachable
+listener is a transport failure, not a local fallback. When a reply is lost,
+read the definition again before deciding whether to send another write.
 
 ### Isolated execution-owner qualification (Windows)
 

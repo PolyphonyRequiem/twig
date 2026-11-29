@@ -114,6 +114,10 @@ opt in by placing a physical `native-bench-consumer.json` in its private owner
 home, with only `authority`, `actor` (nonempty UUIDs) and `origin` (a trusted HTTPS
 origin). The route is selected from that fixture's initialized native workspace;
 the configuration does not accept a database path or any credential.
+An optional `native-bench-issuer.cer` in the same private home supplies one
+bounded DER public trust certificate for this issuer connection only. Links
+and private-key files are refused; hostname and chain verification still
+apply. This does not install or modify system trust.
 
 The matching owner command pipe can then accept a typed read with an
 already-provisioned issuer bearer and its audience/deadline. The connection

@@ -1,3 +1,4 @@
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Twig.Infrastructure.Config;
@@ -17,6 +18,7 @@ internal sealed partial class NativeBenchConsumerJson : JsonSerializerContext;
 internal static class NativeBenchConsumerFixture
 {
     internal const string ConfigurationName = "native-bench-consumer.json";
+    private const string TrustRootName = "native-bench-issuer.cer";
 
     internal static async Task<NativeBenchConsumer?> StartConfiguredAsync(string root, string home, bool nativeDesktop,
         IHostApplicationLifetime lifetime, CancellationToken ct)
@@ -55,8 +57,31 @@ internal static class NativeBenchConsumerFixture
             || recorded.PrincipalId != connection.IdentityRef
             || !OwnerFixtureSelection.Same(recorded.DatabasePath, Path.Combine(metadata, "core.db")))
             throw new InvalidDataException("The selected fixture has no exact initialized native workspace.");
-        var started = await NativeBenchConsumer.StartAsync(new(actor, authority, origin, nativePath, connection), lifetime, ct);
+        using var rootCertificate = await ReadTrustRootAsync(home, ct);
+        var started = await NativeBenchConsumer.StartAsync(new(actor, authority, origin, nativePath, connection, rootCertificate), lifetime, ct);
         return started.IsSuccess ? started.Value
             : throw new InvalidDataException("The configured native Bench consumer could not be admitted.");
+    }
+
+    private static async Task<X509Certificate2?> ReadTrustRootAsync(string home, CancellationToken ct)
+    {
+        if (!OperatingSystem.IsWindows()) throw new InvalidDataException("The fixture trust root requires a Windows private directory.");
+        var path = Path.Combine(home, TrustRootName);
+        FileAttributes attributes;
+        try { attributes = File.GetAttributes(path); }
+        catch (FileNotFoundException) { return null; }
+        if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+            throw new InvalidDataException("The fixture issuer root must be a physical public certificate.");
+        await using var file = PrivateCommandDirectory.OpenUnlinkedWindowsPrivateFile(path);
+        if (file.Length is < 1 or > 16 * 1024)
+            throw new InvalidDataException("The fixture issuer root exceeds its input bound.");
+        var bytes = new byte[checked((int)file.Length)];
+        await file.ReadExactlyAsync(bytes, ct);
+        if (X509Certificate2.GetCertContentType(bytes) != X509ContentType.Cert)
+            throw new InvalidDataException("The fixture issuer root must contain exactly a public certificate.");
+        var certificate = X509CertificateLoader.LoadCertificate(bytes);
+        if (bytes.AsSpan().SequenceEqual(certificate.RawData)) return certificate;
+        certificate.Dispose();
+        throw new InvalidDataException("The fixture issuer root must contain exactly one DER public certificate.");
     }
 }

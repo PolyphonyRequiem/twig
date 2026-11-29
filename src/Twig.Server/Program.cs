@@ -227,7 +227,7 @@ try
         fixture.Root, data, nativeDesktop, app.Lifetime, stopping);
 }
 catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException
-    or Twig.Infrastructure.Config.TwigConfigurationException)
+    or Twig.Infrastructure.Config.TwigConfigurationException or System.Security.Cryptography.CryptographicException)
 {
     Console.Error.WriteLine("The selected owner could not admit its native Bench consumer configuration; no requests admitted.");
     Environment.ExitCode = 2;

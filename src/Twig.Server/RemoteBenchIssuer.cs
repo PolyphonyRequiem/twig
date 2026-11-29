@@ -32,6 +32,7 @@ internal sealed class RemoteBenchIssuer : IDisposable
     private readonly Uri origin;
     private readonly Guid authority;
     private readonly HttpClient client;
+    private readonly X509Certificate2? trustCertificate;
     private static readonly TimeSpan RequestBudget = TimeSpan.FromSeconds(10);
 
     internal RemoteBenchIssuer(Uri origin, Guid authority, X509Certificate2? trustRoot = null)
@@ -42,14 +43,17 @@ internal sealed class RemoteBenchIssuer : IDisposable
         this.authority = authority;
         var handler = new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false, UseProxy = false };
         if (trustRoot is not null)
+        {
+            trustCertificate = X509CertificateLoader.LoadCertificate(trustRoot.RawData);
             handler.SslOptions = new SslClientAuthenticationOptions
             {
                 CertificateChainPolicy = new X509ChainPolicy
                 {
                     TrustMode = X509ChainTrustMode.CustomRootTrust,
-                    CustomTrustStore = { trustRoot }
+                    CustomTrustStore = { trustCertificate }
                 }
             };
+        }
         client = new(handler) { MaxResponseContentBufferSize = 1024 * 1024 };
     }
 
@@ -169,5 +173,9 @@ internal sealed class RemoteBenchIssuer : IDisposable
     private static Result<T> ExpiredOrInvalid<T>() =>
         Result<T>.Fail(ErrorCode.PolicyViolation, "The issuer request authorization is invalid or expired.");
 
-    public void Dispose() => client.Dispose();
+    public void Dispose()
+    {
+        client.Dispose();
+        trustCertificate?.Dispose();
+    }
 }

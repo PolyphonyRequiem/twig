@@ -153,6 +153,8 @@ public static partial class NativeBenchHost
             {
                 if (!options.ExecutionV2 && options.ProcessInstance != Guid.Empty)
                     context.Response.Headers[ServerLauncher.InstanceHeader] = options.ProcessInstance.ToString("D");
+                if (options.NativeDesktop && options.DesktopDiscoverySelection is { } selection)
+                    context.Response.Headers[Twig.DesktopDiscovery.SelectionHeader] = selection;
                 return WriteStatus(context);
             })
                 .RequireAuthorization("WindowsOwner");

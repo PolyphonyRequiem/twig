@@ -102,13 +102,16 @@ not the durable `serverId`; the launcher uses it to address graceful stop to one
 process. CLI bootstrap is not domain authority or proof of a write's outcome.
 
 For the isolated native desktop candidate, `twig server endpoint --selection
-<selectionId> -o json` requires the existing fixture admission and a selection
-ID previously returned by Twig. It never consults the installed selection or
-starts a server. It verifies the running owner over trusted, pinned HTTPS and
-adds `executionSession` (`local-execution-v2/<boot UUID>`) to the endpoint
-record. A stopped owner, wrong selection or changed identity produces no
-endpoint. This is read-only discovery, not permission to read a Bench or a way
-to enable the installed candidate.
+<selectionId> -o json` uses a selection ID issued by Twig. The `-SameOrigin`
+smoke runner explicitly enables temporary registration by its admitted daemon
+and prints the ID. A consumer running under the same Windows account can look
+up that exact registration without inheriting fixture environment variables.
+Twig connects directly to loopback with trusted, pinned HTTPS and verifies the
+selection, Windows owner, server ID and boot. It contributes `executionSession`
+(`local-execution-v2/<boot UUID>`) to the endpoint record. A missing, expired or
+changed registration, a stopped owner or a mismatched identity produces no
+endpoint. Discovery never starts a server, consults or changes the installed
+selection, or grants access to a Bench.
 
 Twig Server is distributed separately from the CLI under `server-v*` release
 tags. See the [installation guide](../../server.md#install-the-release-package)

@@ -9,7 +9,7 @@ internal static class PrivateCommandDirectory
 {
     private const UnixFileMode Private = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
 
-    internal static string Open(string path, bool executionOwner = false)
+    internal static string Open(string path, bool executionOwner = false, bool create = true)
     {
         Twig.CommandEndpoint.RequireLocalPath(path);
         var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
@@ -20,6 +20,8 @@ internal static class PrivateCommandDirectory
         var dir = new DirectoryInfo(full);
         for (var ancestor = dir; ancestor != null; ancestor = ancestor.Parent)
             RejectLink(ancestor);
+        if (!create && !dir.Exists)
+            throw new DirectoryNotFoundException("No private server directory is registered.");
         if (OperatingSystem.IsWindows())
         {
             using var identity = WindowsIdentity.GetCurrent();
@@ -77,6 +79,15 @@ internal static class PrivateCommandDirectory
         // LinkTarget also detects dangling links, which Exists would treat as absent.
         if (entry.LinkTarget != null || (entry.Exists && entry.Attributes.HasFlag(FileAttributes.ReparsePoint)))
             throw new InvalidDataException("Reparse-point server paths are not supported.");
+    }
+
+    [SupportedOSPlatform("windows")]
+    internal static void RequireWindowsPrivateFile(string path)
+    {
+        var file = new FileInfo(path);
+        RejectLink(file);
+        using var identity = WindowsIdentity.GetCurrent();
+        CheckWindows(file.GetAccessControl(), identity.User ?? throw new InvalidOperationException("Missing server owner."));
     }
 
     [SupportedOSPlatform("windows")]

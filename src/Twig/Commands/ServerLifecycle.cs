@@ -70,16 +70,20 @@ internal static class ServerLifecycle
 
         try
         {
-            if (OwnerFixtureSelection.Read() is not { NativeDesktop: true } fixture)
-                throw new InvalidDataException("Explicit discovery requires an admitted native desktop owner.");
-            var endpoint = await fixture.DiscoverAsync(selection);
+            var fixture = OwnerFixtureSelection.Read();
+            var endpoint = fixture switch
+            {
+                { NativeDesktop: true } => await fixture.DiscoverAsync(selection),
+                null => await DesktopDiscovery.DiscoverAsync(selection.ToUpperInvariant()),
+                _ => throw new InvalidDataException("Explicit discovery requires an admitted native desktop owner.")
+            };
             _ = ValidateEndpoint(endpoint);
             Console.WriteLine(endpoint);
             return 0;
         }
         catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException
             or ArgumentException or NotSupportedException or Win32Exception or JsonException or InvalidDataException
-            or KeyNotFoundException or OperationCanceledException)
+            or KeyNotFoundException or FormatException or OperationCanceledException or HttpRequestException)
         {
             Error(error.Message, json: true);
             return 1;

@@ -100,6 +100,7 @@ try {
     $record = $record | ConvertFrom-Json
     if ($record.serverId -ne $id -or $record.certificateThumbprint -ne $Certificate) { throw 'Wrong fixture endpoint.' }
     if ($SameOrigin) {
+        Write-Host "Twig fixture selection: $($record.selectionId)"
         Write-Host "Same-origin HTTP preflight passed: $($record.origin)/canvas?hosting=twig"
         if (!$PreflightOnly) {
             Write-Host "Open that URL in an isolated browser as the current Windows user. Use the 'Unrelated pin' Bench (item 1)."

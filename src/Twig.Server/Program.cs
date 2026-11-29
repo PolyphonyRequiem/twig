@@ -49,6 +49,7 @@ string? lifecycle = null;
 var mcp = false;
 string? certificateThumbprint = null;
 string? canvasRoot = null;
+var publishDesktopDiscovery = false;
 for (var index = 0; index < args.Length; index++)
 {
     switch (args[index])
@@ -57,6 +58,7 @@ for (var index = 0; index < args.Length; index++)
         case "--port" when ++index < args.Length && int.TryParse(args[index], out var value) && value is >= 0 and <= 65535: port = value; break;
         case "--https-certificate" when ++index < args.Length: certificateThumbprint = args[index]; break;
         case "--canvas-root" when ++index < args.Length: canvasRoot = args[index]; break;
+        case "--publish-desktop-discovery" when !publishDesktopDiscovery: publishDesktopDiscovery = true; break;
         case "--ensure-running" or "--status" or "--stop" when lifecycle is null: lifecycle = args[index]; break;
         case "--owner-stop-v2" when fixtureRequested && lifecycle is null: lifecycle = args[index]; break;
         case "--mcp": mcp = true; break;
@@ -68,6 +70,8 @@ try
 {
     fixture = Twig.OwnerFixtureSelection.Read() ?? throw new InvalidDataException(Twig.OwnerFixtureSelection.CutoverHeld);
     fixture?.VerifyLaunch(data, port, certificateThumbprint);
+    if (publishDesktopDiscovery && (fixture is not { NativeDesktop: true } || canvasRoot is null || lifecycle is not null))
+        throw new InvalidDataException("Desktop discovery requires an isolated native desktop launch with an explicit Canvas package.");
     if (fixture is not null)
     {
         data = PrivateCommandDirectory.Open(fixture.Home, executionOwner: true);
@@ -209,7 +213,8 @@ using var stopSignal = ServerLauncher.CreateStopSignal(processInstance, fixture 
 using var drainDeadline = fixture is null ? null : new Timer(_ => Environment.Exit(1));
 await using var app = NativeBenchHost.Build(new(port, data, Certificate: certificate, WindowsSignIn: true,
     CanvasInstallRoot: canvasRoot, ServerId: serverId, ProcessInstance: processInstance, ExecutionV2: fixture is not null,
-    NativeDesktop: nativeDesktop), panel, sessions, changes, setup);
+    NativeDesktop: nativeDesktop, DesktopDiscoverySelection: publishDesktopDiscovery ? fixture?.SelectionId : null),
+    panel, sessions, changes, setup);
 using var armDeadline = app.Lifetime.ApplicationStopping.Register(() =>
     drainDeadline?.Change(TimeSpan.FromSeconds(10), Timeout.InfiniteTimeSpan));
 var stopWait = ThreadPool.RegisterWaitForSingleObject(stopSignal, (_, _) => app.Lifetime.StopApplication(),
@@ -245,6 +250,8 @@ await using var commands = fixture is null ? new CommandListener(data, serverId,
 await using var legacy = fixture is null ? null : new CommandListener(Twig.CommandEndpoint.PipeName(data, serverId),
     OwnerCommandEndpoint.RefuseLegacyAsync, stopping);
 await app.StartAsync();
+using var discoveryRegistration = publishDesktopDiscovery && fixture is not null && OperatingSystem.IsWindows()
+    ? Twig.DesktopDiscovery.Publish(fixture, serverId, processInstance) : null;
 var endpoint = $"https://localhost:{port}";
 await File.WriteAllTextAsync(Path.Combine(data, "endpoint.json"),
     JsonSerializer.Serialize(new EndpointInfo(endpoint, CanvasAssets.Protocol, serverId,

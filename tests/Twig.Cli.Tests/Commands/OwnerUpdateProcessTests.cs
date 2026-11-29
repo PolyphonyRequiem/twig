@@ -477,8 +477,23 @@ public sealed class OwnerUpdateProcessTests(Xunit.Abstractions.ITestOutputHelper
                     await RefusesSelection(selection);
                 }
                 finally { await File.WriteAllTextAsync(serverIdPath, savedId); }
+                string? publishedRegistration = null;
                 if (desktopCanvas is not null)
                 {
+                    var clean = await CliCore(null, ["server", "endpoint", "--selection", selection, "-o", "json"], isolatedDiscovery: true);
+                    clean.Code.ShouldBe(0, clean.Error);
+                    clean.Output.ShouldBe(exact.Output);
+                    using (var file = new FileStream(DesktopDiscovery.RecordPath(selection), FileMode.Open, FileAccess.Read,
+                        FileShare.ReadWrite | FileShare.Delete))
+                    using (var reader = new StreamReader(file))
+                        publishedRegistration = await reader.ReadToEndAsync();
+                    var alternate = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+                    await RefusesUnadmitted(alternate, "No registration");
+                    var expired = publishedRegistration.Split('\n');
+                    expired[4] = "1";
+                    await RefusesRecord(alternate, string.Join('\n', expired), "expired");
+                    await RefusesRecord(alternate, "not a registration", "Invalid");
+                    await RefusesRecord(alternate, publishedRegistration, "did not confirm");
                     var origin = new Uri($"https://localhost:{port}");
                     using var ownerHttp = new HttpClient(new HttpClientHandler
                     {
@@ -521,6 +536,12 @@ public sealed class OwnerUpdateProcessTests(Xunit.Abstractions.ITestOutputHelper
                 (await Cli(null, "server", "stop", "-o", "json")).Code.ShouldBe(0);
                 await owner!.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
                 await RefusesSelection(selection);
+                if (publishedRegistration is not null)
+                {
+                    File.Exists(DesktopDiscovery.RecordPath(selection)).ShouldBeFalse();
+                    await RefusesUnadmitted(selection, "No registration");
+                    await RefusesRecord(selection, publishedRegistration, "refused");
+                }
                 owner.HasExited.ShouldBeTrue();
                 return;
 
@@ -530,6 +551,24 @@ public sealed class OwnerUpdateProcessTests(Xunit.Abstractions.ITestOutputHelper
                     refusal.Code.ShouldNotBe(0);
                     refusal.Output.ShouldBeEmpty();
                     refusal.Error.ShouldNotBeNullOrWhiteSpace();
+                }
+
+                async Task RefusesUnadmitted(string selector, string reason)
+                {
+                    var refusal = await CliCore(null, ["server", "endpoint", "--selection", selector, "-o", "json"], isolatedDiscovery: true);
+                    refusal.Code.ShouldBe(1);
+                    refusal.Output.ShouldBeEmpty();
+                    refusal.Error.ShouldContain(reason, Case.Insensitive);
+                }
+
+                async Task RefusesRecord(string selector, string contents, string reason)
+                {
+                    var path = DesktopDiscovery.RecordPath(selector);
+                    await using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    await using (var writer = new StreamWriter(stream))
+                        await writer.WriteAsync(contents);
+                    try { await RefusesUnadmitted(selector, reason); }
+                    finally { File.Delete(path); }
                 }
             }
             if (late is not null)
@@ -1114,7 +1153,7 @@ public sealed class OwnerUpdateProcessTests(Xunit.Abstractions.ITestOutputHelper
             async Task StartOwner()
             {
                 string[] arguments = ["--data-dir", home, "--port", port, "--https-certificate", certificate];
-                if (desktopCanvas is not null) arguments = [.. arguments, "--canvas-root", desktopCanvas];
+                if (desktopCanvas is not null) arguments = [.. arguments, "--canvas-root", desktopCanvas, "--publish-desktop-discovery"];
                 owner = Run(server, false, arguments);
                 var errors = ownerErrors = owner.StandardError.ReadToEndAsync();
                 _ = owner.StandardOutput.ReadToEndAsync();
@@ -1134,9 +1173,12 @@ public sealed class OwnerUpdateProcessTests(Xunit.Abstractions.ITestOutputHelper
                 await owner.WaitForExitAsync();
                 throw new TimeoutException("Owner pipe did not become ready: " + failure + " " + await errors);
             }
-            async Task<(int Code, string Output, string Error)> Cli(string? stdin, params string[] arguments)
+            Task<(int Code, string Output, string Error)> Cli(string? stdin, params string[] arguments) =>
+                CliCore(stdin, arguments, isolatedDiscovery: false);
+
+            async Task<(int Code, string Output, string Error)> CliCore(string? stdin, string[] arguments, bool isolatedDiscovery)
             {
-                using var process = Run(cli, true, arguments);
+                using var process = Run(cli, true, arguments, isolatedDiscovery);
                 try
                 {
                     var output = process.StandardOutput.ReadToEndAsync();
@@ -1148,7 +1190,7 @@ public sealed class OwnerUpdateProcessTests(Xunit.Abstractions.ITestOutputHelper
                 }
                 finally { if (!process.HasExited) process.Kill(true); }
             }
-            Process Run(string exe, bool input, string[] args)
+            Process Run(string exe, bool input, string[] args, bool isolatedDiscovery = false)
             {
                 var start = new ProcessStartInfo(exe) { UseShellExecute = false,
                     WorkingDirectory = typedRead && args is ["show", ..] ? root : work,
@@ -1157,6 +1199,9 @@ public sealed class OwnerUpdateProcessTests(Xunit.Abstractions.ITestOutputHelper
                 start.Environment["TWIG_USER_HOME"] = home;
                 start.Environment["TWIG_SERVER_INSTALL_ROOT"] = root;
                 start.Environment["TWIG_OWNER_FIXTURE_ID"] = id;
+                if (isolatedDiscovery)
+                    foreach (var key in new[] { "TWIG_OWNER_FIXTURE_ID", "TWIG_USER_HOME", "TWIG_SERVER_INSTALL_ROOT" })
+                        start.Environment.Remove(key);
                 if (concurrent && exe == server && remote is null) start.Environment["TWIG_TEST_PARK_ORIGINAL_REVIEW"] = review;
                 if ((remote is not null || casLosses || create) && exe == server)
                 {

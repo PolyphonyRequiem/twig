@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.IO.Pipes;
 using System.Runtime.Versioning;
+using System.Security;
 using System.Security.Principal;
 using System.Text.Json;
 using Twig.Core;
@@ -58,13 +59,39 @@ internal static class OwnerNativeBenchEndpoint
     private static WindowsIdentity? Identify(NamedPipeServerStream pipe)
     {
         WindowsIdentity? requester = null;
-        try { pipe.RunAsClient(() => requester = WindowsIdentity.GetCurrent(ifImpersonating: true)); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception)
+        var completed = false;
+        RequireNoImpersonation();
+        try
         {
-            requester?.Dispose();
+            pipe.RunAsClient(() => requester = WindowsIdentity.GetCurrent(ifImpersonating: true));
+            completed = true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception or SecurityException)
+        {
             return null;
         }
+        finally
+        {
+            // A reversion failure cannot escape to an async continuation or a pooled worker.
+            RequireNoImpersonation();
+            if (!completed) requester?.Dispose();
+        }
         return requester;
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void RequireNoImpersonation()
+    {
+        try
+        {
+            using var current = WindowsIdentity.GetCurrent(ifImpersonating: true);
+            if (current is null) return;
+        }
+        catch (Exception)
+        {
+            Environment.FailFast("The isolated Twig owner could not inspect the command thread token.");
+        }
+        Environment.FailFast("The isolated Twig owner could not prove that the command thread reverted its client token.");
     }
 
     private static NativeBenchReadReply Refuse(string outcome) => new(NativeBenchReadWire.Version, outcome, null);

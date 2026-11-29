@@ -103,6 +103,7 @@ public sealed class BenchDefinitionHttpTests
     [InlineData("cross-scope")]
     [InlineData("shutdown")]
     [InlineData("not-configured")]
+    [InlineData("anonymous-client")]
     public async Task OwnerPipeCarriesRequestScopedIssuerProofToTheNativeConsumer(string scenario)
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -147,7 +148,8 @@ public sealed class BenchDefinitionHttpTests
 
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut,
-            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, TokenImpersonationLevel.Identification);
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, scenario == "anonymous-client"
+                ? TokenImpersonationLevel.Anonymous : TokenImpersonationLevel.Identification);
         await pipe.ConnectAsync(deadline.Token);
         await CommandProtocol.WriteAsync(pipe, FrameKind.Negotiate, "local-execution-v2", deadline.Token);
         Assert.Equal((FrameKind.Negotiate, $"local-execution-v2/{boot:D}"), await CommandProtocol.ReadAsync(pipe, deadline.Token));

@@ -16,10 +16,28 @@ internal static class OwnerNativeBenchEndpoint
         var (reply, expiry) = OperatingSystem.IsWindows() && client is NamedPipeServerStream pipe && consumer is not null
             ? await ReadAsync(pipe, json, consumer, ct) : (Refuse("denied"), default);
         var response = JsonSerializer.Serialize(reply, NativeBenchReadJson.Default.NativeBenchReadReply);
-        if (reply.Capture is not null && (consumer is null || !consumer.MayPublish(expiry)))
+        if (reply.Capture is not null)
+        {
+            if (consumer is not null && consumer.MayPublish(expiry))
+            {
+                await WriteSuccessfulReplyAsync(client, response, expiry, consumer.Stopping, ct, TimeProvider.System);
+                return;
+            }
             response = JsonSerializer.Serialize(Refuse("denied"), NativeBenchReadJson.Default.NativeBenchReadReply);
+        }
         ct.ThrowIfCancellationRequested();
         await CommandProtocol.WriteAsync(client, FrameKind.NativeBenchReadReply, response, ct);
+    }
+
+    internal static async Task WriteSuccessfulReplyAsync(Stream client, string response, DateTimeOffset expiresAt,
+        CancellationToken stopping, CancellationToken request, TimeProvider clock)
+    {
+        var remaining = expiresAt - clock.GetUtcNow();
+        using var deadline = new CancellationTokenSource(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, clock);
+        using var write = CancellationTokenSource.CreateLinkedTokenSource(request, stopping, deadline.Token);
+        write.Token.ThrowIfCancellationRequested();
+        // A canceled write may already have emitted bytes. The listener closes the pipe; never write a replacement frame.
+        await CommandProtocol.WriteAsync(client, FrameKind.NativeBenchReadReply, response, write.Token);
     }
 
     [SupportedOSPlatform("windows")]

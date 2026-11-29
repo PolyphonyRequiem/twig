@@ -126,7 +126,9 @@ or HTTP/Canvas input at the consumer. The pipe can return `current` for an
 explicit Bench on this single native fixture route, with no implicit workspace
 view. Its release point is the issuer's authenticated ACL/revision snapshot:
 the same native handle and its version bracket that snapshot. The route and
-request deadline must still be valid before writing the reply. Supported issuer
+request deadline must still be valid before writing the reply. Request or
+owner cancellation and the credential deadline also cancel a pending write:
+the owner closes an interrupted reply without sending a second frame. Supported issuer
 grants do not change in place and actor admission changes require restarting
 the issuer, which invalidates earlier witnesses. This is not a guarantee against
 changes after the release point or out-of-band filesystem or OS permission

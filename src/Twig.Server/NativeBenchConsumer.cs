@@ -94,6 +94,7 @@ internal sealed class NativeBenchConsumer : IDisposable
     }
 
     internal bool MayPublish(DateTimeOffset expiresAt) => Active && DateTimeOffset.UtcNow < expiresAt;
+    internal CancellationToken Stopping => stopping;
     private bool Active => Volatile.Read(ref disposed) == 0 && !stopping.IsCancellationRequested && route.Active;
     private static Result<OwnedNativeMembershipCapture> Denied() =>
         Result<OwnedNativeMembershipCapture>.Fail(ErrorCode.PolicyViolation, "The requester is not admitted on this native consumer.");

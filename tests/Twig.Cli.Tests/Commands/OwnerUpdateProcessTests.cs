@@ -17,7 +17,7 @@ using Xunit;
 
 namespace Twig.Cli.Tests.Commands;
 
-public sealed class OwnerUpdateProcessTests(Xunit.Abstractions.ITestOutputHelper log)
+public sealed partial class OwnerUpdateProcessTests(Xunit.Abstractions.ITestOutputHelper log)
 {
     private sealed class QualificationFact : FactAttribute
     {
@@ -160,7 +160,7 @@ public sealed class OwnerUpdateProcessTests(Xunit.Abstractions.ITestOutputHelper
         bool begin = false, bool reboot = false, bool editPending = false, bool sameBootReceipt = false, bool create = false,
         bool interruptedPlan = false, bool admittedPlan = false, bool canvas = false, bool verifiedPlan = false,
         bool membership = false, string? late = null, bool drain = false, bool missingClaim = false, bool desktop = false,
-        bool typedRead = false)
+        bool typedRead = false, bool pairedNativeBench = false, bool trustPairedIssuer = true)
     {
         var id = Guid.NewGuid().ToString("D");
         var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Twig.OwnerFixtures", id);
@@ -175,6 +175,7 @@ public sealed class OwnerUpdateProcessTests(Xunit.Abstractions.ITestOutputHelper
         new DirectoryInfo(root).Create(security);
         Process? owner = null;
         Task<string>? ownerErrors = null;
+        Task<string>? ownerOutput = null;
         GitHubCoreSpineTests.Fixture? github = null;
         try
         {
@@ -223,6 +224,9 @@ public sealed class OwnerUpdateProcessTests(Xunit.Abstractions.ITestOutputHelper
                 ? [port, certificate, server, OwnerFixtureSelection.DesktopMode] : [port, certificate, server]);
             await File.WriteAllTextAsync(Path.Combine(root, "current.json"),
                 $$"""{"privateDataDir":{{JsonSerializer.Serialize(home)}}}""");
+            await using var nativeIssuer = pairedNativeBench
+                ? await PairedNativeIssuer.StartAsync(root, home, server, handle.ShouldNotBeNull().Source.Connection, trustPairedIssuer)
+                : null;
             var review = Guid.NewGuid().ToString("D");
             if (verifiedPlan)
             {
@@ -411,6 +415,14 @@ public sealed class OwnerUpdateProcessTests(Xunit.Abstractions.ITestOutputHelper
                 }
             }
             await StartOwner();
+            if (nativeIssuer is not null)
+            {
+                await nativeIssuer.CheckConsumerAsync(id, root, home);
+                (await Cli(null, "server", "stop", "-o", "json")).Code.ShouldBe(0);
+                await owner.ShouldNotBeNull().WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
+                await nativeIssuer.CheckStoppedAsync(id, root, home, await ownerOutput.ShouldNotBeNull(), await ownerErrors.ShouldNotBeNull());
+                return;
+            }
             if (typedRead)
             {
                 var store = handle.ShouldNotBeNull().Source.StoreInstance.ToString("D");
@@ -1145,7 +1157,7 @@ public sealed class OwnerUpdateProcessTests(Xunit.Abstractions.ITestOutputHelper
                 if (desktopCanvas is not null) arguments = [.. arguments, "--canvas-root", desktopCanvas, "--publish-desktop-discovery"];
                 owner = Run(server, false, arguments);
                 var errors = ownerErrors = owner.StandardError.ReadToEndAsync();
-                _ = owner.StandardOutput.ReadToEndAsync();
+                ownerOutput = owner.StandardOutput.ReadToEndAsync();
                 var failure = "Missing owner run record.";
                 for (var i = 0; i < 60; i++)
                 {
@@ -1205,6 +1217,7 @@ public sealed class OwnerUpdateProcessTests(Xunit.Abstractions.ITestOutputHelper
                     if (begin) start.Environment["TWIG_TEST_RACE_BEGIN"] = "1";
                     if (drain) start.Environment["TWIG_TEST_NONCOOPERATIVE_RECEIPT"] = "1";
                 }
+                nativeIssuer?.AssertNoCredentialInLaunch(start);
                 return Process.Start(start)!;
             }
         }

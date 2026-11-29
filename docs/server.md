@@ -106,8 +106,13 @@ shared Bench evaluator to apply definition and workspace exclusions. No SQLite
 transaction spans the network call. Route revocation, shutdown, store replacement
 or unavailability, and committed changes refuse the capture without returning
 candidate keys. This checkpoint does not publish membership and is not wired to
-the native host. It cannot track out-of-band filesystem or OS permission changes
-that leave no observable trace.
+the native transport. It cannot track out-of-band filesystem or OS permission
+changes that leave no observable trace. The host-owned composition pins a
+Windows owner to an explicitly configured issuer actor, issuer origin and
+native connection for one host lifetime. It requires the already authenticated
+Windows principal and an already provisioned, request-scoped issuer credential
+from its caller. The installed owner does not yet provision these credentials
+or expose a remote membership operation.
 
 ### Typed Bench membership
 

@@ -1,7 +1,9 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
@@ -39,6 +41,53 @@ public sealed class BenchDefinitionHttpTests
         var compared = await consumer.ConfirmAsync(viewer, capture.Value, default);
         Assert.True(compared.IsSuccess);
         Assert.Equal(BenchIssuerConfirmation.ExactIssuerSnapshot, compared.Value);
+    }
+
+    [Fact]
+    public async Task NativeConsumerCompositionUsesItsConfiguredActorAndHostLifetime()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var root = new TestDirectory();
+        var authority = Guid.NewGuid();
+        var native = (await NativeAuthority.CreateAsync(Path.Combine(root.Path, "consumer.db"))).Value;
+        var dispatches = 0;
+        await using var issuingHost = await Start(root, authority, configure: app => app.Use(async (context, next) =>
+        {
+            Interlocked.Increment(ref dispatches);
+            await next(context);
+        }));
+        using var owner = Client(root, issuingHost, OwnerToken);
+        using var created = await Send(owner, HttpMethod.Post, AuthorityPath(authority), $$"""
+            {"name":"Native Bench","rules":[{"effect":"include","kind":"all","provider":"twig","resourceScope":"{{native.Connection.ResourceScope}}"}]}
+            """);
+        var (path, revision) = await Identity(created);
+        var key = Key(authority, path);
+        var credential = RequestCredential(OwnerId, OwnerToken, issuingHost, authority);
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [] });
+        builder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback, 0));
+        await using var consumingHost = builder.Build();
+        await consumingHost.StartAsync();
+        var options = new NativeBenchConsumerOptions(OwnerId, authority, new(issuingHost.Urls.Single()),
+            native.DatabasePath, native.Connection, root.Certificate);
+        using var consumer = (await NativeBenchConsumer.StartAsync(options, consumingHost.Lifetime, default)).Value;
+        using var identity = WindowsIdentity.GetCurrent();
+        var principal = new WindowsPrincipal(identity);
+
+        var before = Volatile.Read(ref dispatches);
+        var forged = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.PrimarySid, native.Connection.IdentityRef)], "fake"));
+        Assert.Equal(ErrorCode.PolicyViolation, (await consumer.CaptureAsync(forged, credential, key, [], default)).Error.Code);
+        var another = RequestCredential(OtherId, OwnerToken, issuingHost, authority);
+        Assert.Equal(ErrorCode.PolicyViolation, (await consumer.CaptureAsync(principal, another, key, [], default)).Error.Code);
+        Assert.Equal(before, Volatile.Read(ref dispatches));
+        var captured = await consumer.CaptureAsync(principal, credential, key, [], default);
+        Assert.Equal(revision, captured.Value.DefinitionRevision);
+        Assert.Empty(captured.Value.CandidateKeys);
+        Assert.Equal(before + 2, Volatile.Read(ref dispatches));
+
+        await issuingHost.StopAsync();
+        Assert.Equal(ErrorCode.Unavailable, (await consumer.CaptureAsync(principal, credential, key, [], default)).Error.Code);
+        await consumingHost.StopAsync();
+        Assert.Equal(ErrorCode.PolicyViolation, (await consumer.CaptureAsync(principal, credential, key, [], default)).Error.Code);
     }
 
     [Theory]

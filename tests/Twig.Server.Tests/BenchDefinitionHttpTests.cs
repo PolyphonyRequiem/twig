@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 using Twig.Core;
+using Twig.Providers.Native;
 using Twig.Server.Definitions;
 using Xunit;
 
@@ -38,6 +39,104 @@ public sealed class BenchDefinitionHttpTests
         var compared = await consumer.ConfirmAsync(viewer, capture.Value, default);
         Assert.True(compared.IsSuccess);
         Assert.Equal(BenchIssuerConfirmation.ExactIssuerSnapshot, compared.Value);
+    }
+
+    [Theory]
+    [InlineData("stable")]
+    [InlineData("revoked")]
+    [InlineData("shutdown")]
+    [InlineData("store-aba")]
+    public async Task OwnedNativeRouteBracketsTheRealIssuerCompare(string change)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var root = new TestDirectory();
+        var authority = Guid.NewGuid();
+        var native = (await NativeAuthority.CreateAsync(Path.Combine(root.Path, "native.db"))).Value;
+        var dispatch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var app = await Start(root, authority, configure: peer => peer.Use(async (context, next) =>
+        {
+            if (context.Request.Path.Value?.EndsWith("/release-check", StringComparison.Ordinal) == true)
+            {
+                dispatch.TrySetResult();
+                await resume.Task.WaitAsync(context.RequestAborted);
+            }
+            await next(context);
+        }));
+        using var owner = Client(root, app, OwnerToken);
+        using var created = await Send(owner, HttpMethod.Post, AuthorityPath(authority), $$"""
+            {"name":"Native Bench","rules":[{"effect":"include","kind":"all","provider":"twig","resourceScope":"{{native.Connection.ResourceScope}}"}]}
+            """);
+        var (path, _) = await Identity(created);
+        using var issuer = new RemoteBenchIssuer(new(app.Urls.Single()), authority, root.Certificate);
+        var credential = RequestCredential(OwnerId, OwnerToken, app, authority);
+        using var stop = new CancellationTokenSource();
+        using var route = (await OwnedNativeBenchRoute.AdmitAsync(OwnerId, native.DatabasePath, native.Connection, stop.Token)).Value;
+        var capture = (await issuer.CaptureAsync(credential, Key(authority, path), default)).Value;
+        var check = route.CheckIssuerSnapshotAsync(issuer, credential, capture, default);
+        try
+        {
+            await dispatch.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            switch (change)
+            {
+                case "stable": break;
+                case "revoked": route.Dispose(); break;
+                case "shutdown": stop.Cancel(); break;
+                case "store-aba":
+                    using (var db = new SqliteConnection(new SqliteConnectionStringBuilder
+                    { DataSource = native.DatabasePath, Pooling = false }.ToString()))
+                    {
+                        db.Open();
+                        using var command = db.CreateCommand();
+                        command.CommandText = "UPDATE native_source SET principal='withdrawn';";
+                        Assert.Equal(1, command.ExecuteNonQuery());
+                        command.CommandText = "UPDATE native_source SET principal=$principal;";
+                        command.Parameters.AddWithValue("$principal", native.Connection.IdentityRef);
+                        Assert.Equal(1, command.ExecuteNonQuery());
+                    }
+                    break;
+                default: throw new InvalidOperationException("Unexpected scenario.");
+            }
+        }
+        finally { resume.TrySetResult(); }
+        var result = await check;
+        if (change == "stable") Assert.Equal(OwnedNativeIssuerEvidence.StableNativeHandle, result.Value);
+        else Assert.Equal(change == "store-aba" ? ErrorCode.Conflict : ErrorCode.PolicyViolation, result.Error.Code);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OwnedNativeRouteDoesNotAdoptAMissingOrCopiedAuthority(bool copy)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var root = new TestDirectory();
+        var authority = Guid.NewGuid();
+        var native = (await NativeAuthority.CreateAsync(Path.Combine(root.Path, "native.db"))).Value;
+        var dispatches = 0;
+        await using var app = await Start(root, authority, configure: peer => peer.Use(async (context, next) =>
+        {
+            if (context.Request.Path.Value?.EndsWith("/release-check", StringComparison.Ordinal) == true)
+                Interlocked.Increment(ref dispatches);
+            await next(context);
+        }));
+        using var owner = Client(root, app, OwnerToken);
+        using var created = await Send(owner, HttpMethod.Post, AuthorityPath(authority), $$"""
+            {"name":"Native Bench","rules":[{"effect":"include","kind":"all","provider":"twig","resourceScope":"{{native.Connection.ResourceScope}}"}]}
+            """);
+        var (path, _) = await Identity(created);
+        using var issuer = new RemoteBenchIssuer(new(app.Urls.Single()), authority, root.Certificate);
+        var credential = RequestCredential(OwnerId, OwnerToken, app, authority);
+        using var route = (await OwnedNativeBenchRoute.AdmitAsync(OwnerId, native.DatabasePath, native.Connection, default)).Value;
+        var capture = (await issuer.CaptureAsync(credential, Key(authority, path), default)).Value;
+
+        var displaced = native.DatabasePath + ".held";
+        File.Move(native.DatabasePath, displaced);
+        if (copy) File.Copy(displaced, native.DatabasePath);
+        var result = await route.CheckIssuerSnapshotAsync(issuer, credential, capture, default);
+
+        Assert.Equal(copy ? ErrorCode.Conflict : ErrorCode.StorageUnavailable, result.Error.Code);
+        Assert.Equal(0, Volatile.Read(ref dispatches));
     }
 
     [Theory]

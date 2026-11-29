@@ -7,7 +7,7 @@ using Twig.Core;
 namespace Twig.Providers.Native;
 
 /// <summary>Authoritative items and attributable effects, never client drafts or cached observations.</summary>
-public sealed class NativeAuthority
+public sealed partial class NativeAuthority
 {
     private const int ApplicationId = 0x54574E41;
     private readonly string connectionString;

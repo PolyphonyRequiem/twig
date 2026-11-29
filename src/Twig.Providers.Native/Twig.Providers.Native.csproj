@@ -3,10 +3,12 @@
     <TargetFramework></TargetFramework>
     <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <IsAotCompatible>true</IsAotCompatible>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Twig.Providers.Native.Tests" />
+    <InternalsVisibleTo Include="Twig.Server" />
     <PackageReference Include="Microsoft.Data.Sqlite" />
     <ProjectReference Include="..\Twig.Core\Twig.Core.csproj" />
   </ItemGroup>

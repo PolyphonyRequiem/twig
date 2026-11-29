@@ -96,6 +96,15 @@ It uses normal TLS hostname and chain validation, with an optional configured
 trust root. Its confirmation is issuer evidence only; it is not wired into the
 membership resolver as release evidence.
 
+The Windows native consumer checkpoint admits one actor and exact Twig
+authority for the route lifetime. It compares the native database's file
+identity and the version observed on the same live read-only SQLite connection
+across the issuer check. It does not keep a SQLite transaction open across the
+network call. Explicit route revocation, shutdown, an unavailable or replaced
+file, or committed data changes refuse the check. This checkpoint returns no
+membership and is not wired to the native host. It does not track arbitrary
+out-of-band filesystem or OS permission changes that leave no observable trace.
+
 ### Typed Bench membership
 
 The consuming-server resolver accepts an authenticated actor, the issuing

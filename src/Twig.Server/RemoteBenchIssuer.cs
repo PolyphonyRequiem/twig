@@ -7,9 +7,11 @@ using Twig.Core;
 
 namespace Twig.Server.Definitions;
 
-internal sealed class BenchIssuerRequestCredential(Guid actor, string bearer, DateTimeOffset expiresAt)
+internal sealed class BenchIssuerRequestCredential(Guid actor, Guid authority, Uri origin, string bearer, DateTimeOffset expiresAt)
 {
     internal Guid Actor { get; } = actor;
+    internal Guid Authority { get; } = authority;
+    internal Uri Origin { get; } = origin;
     internal string Bearer { get; } = bearer;
     internal DateTimeOffset ExpiresAt { get; } = expiresAt;
 }
@@ -34,9 +36,7 @@ internal sealed class RemoteBenchIssuer : IDisposable
 
     internal RemoteBenchIssuer(Uri origin, Guid authority, X509Certificate2? trustRoot = null)
     {
-        if (!origin.IsAbsoluteUri || origin.Scheme != Uri.UriSchemeHttps || origin.Host.Length == 0
-            || origin.UserInfo.Length != 0 || origin.AbsolutePath != "/" || origin.Query.Length != 0 || origin.Fragment.Length != 0
-            || authority == Guid.Empty)
+        if (!IsHttpsOrigin(origin) || authority == Guid.Empty)
             throw new ArgumentException("Configure an HTTPS issuer origin and a nonempty authority UUID.");
         this.origin = origin;
         this.authority = authority;
@@ -90,6 +90,8 @@ internal sealed class RemoteBenchIssuer : IDisposable
         ct.ThrowIfCancellationRequested();
         if (key.Authority != authority || key.Id == Guid.Empty)
             return Result<T>.Fail(ErrorCode.InvalidInput, "The requested Bench is not bound to this configured issuer.");
+        if (credential.Authority != authority || !IsHttpsOrigin(credential.Origin) || credential.Origin != origin)
+            return Result<T>.Fail(ErrorCode.PolicyViolation, "The credential is not authorized for this issuer audience.");
         var expiresAt = credential.ExpiresAt < captureExpiresAt ? credential.ExpiresAt : captureExpiresAt;
         var timeLeft = expiresAt - DateTimeOffset.UtcNow;
         if (credential.Actor == Guid.Empty || !IsHex(credential.Bearer, 64) || timeLeft <= TimeSpan.Zero)
@@ -156,6 +158,10 @@ internal sealed class RemoteBenchIssuer : IDisposable
 
     private static bool IsHex(string? value, int length) =>
         value is not null && value.Length == length && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+
+    private static bool IsHttpsOrigin(Uri? value) => value is { IsAbsoluteUri: true }
+        && value.Scheme == Uri.UriSchemeHttps && value.Host.Length != 0
+        && value.UserInfo.Length == 0 && value.AbsolutePath == "/" && value.Query.Length == 0 && value.Fragment.Length == 0;
 
     private static Result<T> InvalidEvidence<T>() =>
         Result<T>.Fail(ErrorCode.Partial, "The definition issuer did not return valid evidence for this request.");

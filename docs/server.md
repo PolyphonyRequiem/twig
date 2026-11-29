@@ -88,8 +88,9 @@ The check confirms only that issuer snapshot, not membership or provider access.
 No remote consumer publishes current membership from this acknowledgement alone.
 
 The typed issuer adapter binds one configured HTTPS origin to one authority
-UUID. It sends a caller-supplied bearer only for the request, checks its
-deadline, disables redirects, and requires the `Twig-Definition-Actor` header
+UUID. It sends a caller-supplied bearer only for the request, and only if its
+explicit authority and HTTPS origin match the configured audience. It checks
+the deadline, disables redirects, and requires the `Twig-Definition-Actor` header
 on both successful replies to match the requesting actor (not the Bench owner).
 It uses normal TLS hostname and chain validation, with an optional configured
 trust root. Its confirmation is issuer evidence only; it is not wired into the

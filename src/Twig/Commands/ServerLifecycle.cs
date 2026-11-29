@@ -70,13 +70,7 @@ internal static class ServerLifecycle
 
         try
         {
-            var fixture = OwnerFixtureSelection.Read();
-            var endpoint = fixture switch
-            {
-                { NativeDesktop: true } => await fixture.DiscoverAsync(selection),
-                null => await DesktopDiscovery.DiscoverAsync(selection.ToUpperInvariant()),
-                _ => throw new InvalidDataException("Explicit discovery requires an admitted native desktop owner.")
-            };
+            var endpoint = await DesktopDiscovery.DiscoverAsync(selection.ToUpperInvariant());
             _ = ValidateEndpoint(endpoint);
             Console.WriteLine(endpoint);
             return 0;

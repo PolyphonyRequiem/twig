@@ -108,32 +108,18 @@ internal sealed record OwnerFixtureSelection(string Root, string Home, int Port,
     private string Origin => $"https://localhost:{Port}";
     internal string SelectionId => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{Home}\n{Origin}\n{Certificate}\n{Runtime}")));
 
-    internal string Endpoint(bool running, Guid? boot = null)
+    internal string Endpoint(bool running)
     {
         var id = running || File.Exists(Path.Combine(Home, "server.id"))
             ? Guid.ParseExact(CommandEndpoint.ReadSmall(Path.Combine(Home, "server.id"), 64), "D") : (Guid?)null;
         if (id.HasValue && id != Guid.Parse(Path.GetFileName(Root))) throw new InvalidDataException("Foreign fixture authority.");
-        return FormatEndpoint(Port, Certificate, SelectionId, id, boot);
+        return FormatEndpoint(Port, Certificate, SelectionId, id, null);
     }
 
     internal static string FormatEndpoint(int port, string certificate, string selection, Guid? id, Guid? boot)
     {
         var execution = boot is { } current ? $",\"executionSession\":\"{Protocol}/{current:D}\"" : "";
         return $$"""{"origin":"https://localhost:{{port}}","certificateThumbprint":"{{certificate}}","selectionId":"{{selection}}","serverId":{{(id.HasValue ? $"\"{id:D}\"" : "null")}}{{execution}}}""";
-    }
-
-    internal async Task<string> DiscoverAsync(string selection)
-    {
-        if (!Same(SelectionId, selection))
-            throw new InvalidDataException("The selected Twig server does not match the admitted owner.");
-        using var lease = HoldSelection();
-        var observed = VerifyRun();
-        if (await OperateAsync("status") != "{\"running\":true}")
-            throw new InvalidDataException("The selected Twig server is not running.");
-        // Bracket the authenticated probe with the same boot, not merely the same durable server ID.
-        if (VerifyRun() != observed || Read() != this)
-            throw new InvalidDataException("The selected Twig owner changed during discovery.");
-        return Endpoint(running: true, observed.Boot);
     }
 
     internal async Task<string> OperateAsync(string action)

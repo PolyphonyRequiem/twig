@@ -451,38 +451,27 @@ public sealed class OwnerUpdateProcessTests(Xunit.Abstractions.ITestOutputHelper
                 var selection = discovered.RootElement.GetProperty("selectionId").GetString()!;
                 Task<(int Code, string Output, string Error)> Selected(string selector) =>
                     Cli(null, "server", "endpoint", "--selection", selector, "-o", "json");
-                var exact = await Selected(selection);
-                exact.Code.ShouldBe(0, exact.Error);
-                using var matched = JsonDocument.Parse(exact.Output);
-                matched.RootElement.GetProperty("origin").GetString().ShouldBe($"https://localhost:{port}");
-                matched.RootElement.GetProperty("certificateThumbprint").GetString().ShouldBe(certificate);
-                matched.RootElement.GetProperty("selectionId").GetString().ShouldBe(selection);
-                matched.RootElement.GetProperty("serverId").GetString().ShouldBe(id);
-                matched.RootElement.GetProperty("executionSession").GetString().ShouldBe($"local-execution-v2/{desktopRun[0]}");
                 await RefusesSelection("https://localhost:9999");
                 await RefusesSelection(new string('0', 64));
-                var runPath = Path.Combine(home, "owner.run");
-                var savedRun = await File.ReadAllTextAsync(runPath);
-                try
-                {
-                    await File.WriteAllTextAsync(runPath, Guid.NewGuid().ToString("D") + savedRun[36..]);
-                    await RefusesSelection(selection);
-                }
-                finally { await File.WriteAllTextAsync(runPath, savedRun); }
-                var serverIdPath = Path.Combine(home, "server.id");
-                var savedId = await File.ReadAllTextAsync(serverIdPath);
-                try
-                {
-                    await File.WriteAllTextAsync(serverIdPath, Guid.NewGuid().ToString("D"));
-                    await RefusesSelection(selection);
-                }
-                finally { await File.WriteAllTextAsync(serverIdPath, savedId); }
                 string? publishedRegistration = null;
+                if (desktopCanvas is null) await RefusesSelection(selection);
                 if (desktopCanvas is not null)
                 {
+                    var exact = await Selected(selection);
+                    exact.Code.ShouldBe(0, exact.Error);
+                    using var matched = JsonDocument.Parse(exact.Output);
+                    matched.RootElement.GetProperty("origin").GetString().ShouldBe($"https://localhost:{port}");
+                    matched.RootElement.GetProperty("certificateThumbprint").GetString().ShouldBe(certificate);
+                    matched.RootElement.GetProperty("selectionId").GetString().ShouldBe(selection);
+                    matched.RootElement.GetProperty("serverId").GetString().ShouldBe(id);
+                    matched.RootElement.GetProperty("executionSession").GetString().ShouldBe($"local-execution-v2/{desktopRun[0]}");
                     var clean = await CliCore(null, ["server", "endpoint", "--selection", selection, "-o", "json"], isolatedDiscovery: true);
                     clean.Code.ShouldBe(0, clean.Error);
                     clean.Output.ShouldBe(exact.Output);
+                    var stale = await CliCore(null, ["server", "endpoint", "--selection", selection, "-o", "json"],
+                        isolatedDiscovery: false, staleFixture: true);
+                    stale.Code.ShouldBe(0, stale.Error);
+                    stale.Output.ShouldBe(exact.Output);
                     using (var file = new FileStream(DesktopDiscovery.RecordPath(selection), FileMode.Open, FileAccess.Read,
                         FileShare.ReadWrite | FileShare.Delete))
                     using (var reader = new StreamReader(file))
@@ -1176,9 +1165,10 @@ public sealed class OwnerUpdateProcessTests(Xunit.Abstractions.ITestOutputHelper
             Task<(int Code, string Output, string Error)> Cli(string? stdin, params string[] arguments) =>
                 CliCore(stdin, arguments, isolatedDiscovery: false);
 
-            async Task<(int Code, string Output, string Error)> CliCore(string? stdin, string[] arguments, bool isolatedDiscovery)
+            async Task<(int Code, string Output, string Error)> CliCore(string? stdin, string[] arguments, bool isolatedDiscovery,
+                bool staleFixture = false)
             {
-                using var process = Run(cli, true, arguments, isolatedDiscovery);
+                using var process = Run(cli, true, arguments, isolatedDiscovery, staleFixture);
                 try
                 {
                     var output = process.StandardOutput.ReadToEndAsync();
@@ -1190,7 +1180,7 @@ public sealed class OwnerUpdateProcessTests(Xunit.Abstractions.ITestOutputHelper
                 }
                 finally { if (!process.HasExited) process.Kill(true); }
             }
-            Process Run(string exe, bool input, string[] args, bool isolatedDiscovery = false)
+            Process Run(string exe, bool input, string[] args, bool isolatedDiscovery = false, bool staleFixture = false)
             {
                 var start = new ProcessStartInfo(exe) { UseShellExecute = false,
                     WorkingDirectory = typedRead && args is ["show", ..] ? root : work,
@@ -1198,7 +1188,7 @@ public sealed class OwnerUpdateProcessTests(Xunit.Abstractions.ITestOutputHelper
                 foreach (var arg in args) start.ArgumentList.Add(arg);
                 start.Environment["TWIG_USER_HOME"] = home;
                 start.Environment["TWIG_SERVER_INSTALL_ROOT"] = root;
-                start.Environment["TWIG_OWNER_FIXTURE_ID"] = id;
+                start.Environment["TWIG_OWNER_FIXTURE_ID"] = staleFixture ? Guid.NewGuid().ToString("D") : id;
                 if (isolatedDiscovery)
                     foreach (var key in new[] { "TWIG_OWNER_FIXTURE_ID", "TWIG_USER_HOME", "TWIG_SERVER_INSTALL_ROOT" })
                         start.Environment.Remove(key);

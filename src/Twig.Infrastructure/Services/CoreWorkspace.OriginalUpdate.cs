@@ -48,6 +48,7 @@ internal sealed partial class CoreWorkspace
     // This path cannot import, call Apply, or open a dispatch barrier.
     internal async Task<Result<string>> InspectUpdateAsync(OriginalUpdate original, CancellationToken ct)
     {
+        if (IsReviewedSeedPlan(original.Plan)) return Result<string>.Fail(SeedPublicationOwnerOnly());
         if (original.Plan.Connection != connection || executionRegistryPath is null || provider is not IOriginalUpdateProvider qualified)
             return Result<string>.Fail(ErrorCode.Conflict, "The original source is not available.");
         var read = await SnapshotAsync(ct);

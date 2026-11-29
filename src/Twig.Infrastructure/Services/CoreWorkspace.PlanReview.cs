@@ -63,8 +63,13 @@ internal sealed partial class CoreWorkspace
             : Result<bool>.Fail(ErrorCode.SchemaChanged, "Declared policy changed during this exact review operation.");
     }
 
-    internal async Task<Result<bool>> SettleVerifiedDraftsAsync(Plan plan,
+    internal Task<Result<bool>> SettleVerifiedDraftsAsync(Plan plan,
         ImmutableArray<NativeVerifiedDraftReference> captures, CancellationToken ct)
+        => IsReviewedSeedPlan(plan) ? Task.FromResult(Result<bool>.Fail(SeedPublicationOwnerOnly()))
+            : SettleVerifiedDraftsAsync(plan, captures, DraftFingerprint, ct);
+
+    private async Task<Result<bool>> SettleVerifiedDraftsAsync(Plan plan,
+        ImmutableArray<NativeVerifiedDraftReference> captures, Func<RetainedItem, string?> identify, CancellationToken ct)
     {
         using var lease = ConnectionOperationGate.Acquire(worktreeRoot, exclusive: true);
         var current = await SnapshotAsync(ct).ConfigureAwait(false);
@@ -82,7 +87,7 @@ internal sealed partial class CoreWorkspace
                 row.Digest == plan.Digest && row.Operation == ordinal && row.Status == OpStatus.Verified))
                 return Result<bool>.Fail(ErrorCode.Indeterminate, "Only attributable original Verified operations can settle local draft intent.");
             var draft = snapshot.RetainedItems.SingleOrDefault(value => value.Key == capture.Key);
-            if (draft is not null && DraftFingerprint(draft) != capture.Fingerprint)
+            if (draft is not null && identify(draft) != capture.Fingerprint)
                 return Result<bool>.Fail(ErrorCode.Conflict, "Remote effects verified; newer native draft intent was preserved.");
             if (capture.Key.IsLocal && !snapshot.Mappings.Any(mapping =>
                 mapping.Local == capture.Key && mapping.PlanDigest == plan.Digest))

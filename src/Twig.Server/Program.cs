@@ -5,7 +5,14 @@ using System.Security.Cryptography.X509Certificates;
 using Bench.Application;
 using Bench.Infrastructure;
 using Twig.Server;
+using Twig.Server.Definitions;
 using Twig.Infrastructure.Services;
+
+if (args.FirstOrDefault() == "--bench-definitions")
+{
+    Environment.ExitCode = await BenchDefinitionRole.Run(args);
+    return;
+}
 
 var fixtureRequested = Environment.GetEnvironmentVariable("TWIG_OWNER_FIXTURE_ID") is not null;
 if (args.FirstOrDefault() is CommandWorkerSupervisor.WorkerMode or "--commands-only")
@@ -41,7 +48,8 @@ var port = 0;
 string? lifecycle = null;
 var mcp = false;
 string? certificateThumbprint = null;
-var canvasRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Twig", "Canvas");
+string? canvasRoot = null;
+var publishDesktopDiscovery = false;
 for (var index = 0; index < args.Length; index++)
 {
     switch (args[index])
@@ -50,6 +58,7 @@ for (var index = 0; index < args.Length; index++)
         case "--port" when ++index < args.Length && int.TryParse(args[index], out var value) && value is >= 0 and <= 65535: port = value; break;
         case "--https-certificate" when ++index < args.Length: certificateThumbprint = args[index]; break;
         case "--canvas-root" when ++index < args.Length: canvasRoot = args[index]; break;
+        case "--publish-desktop-discovery" when !publishDesktopDiscovery: publishDesktopDiscovery = true; break;
         case "--ensure-running" or "--status" or "--stop" when lifecycle is null: lifecycle = args[index]; break;
         case "--owner-stop-v2" when fixtureRequested && lifecycle is null: lifecycle = args[index]; break;
         case "--mcp": mcp = true; break;
@@ -61,6 +70,8 @@ try
 {
     fixture = Twig.OwnerFixtureSelection.Read() ?? throw new InvalidDataException(Twig.OwnerFixtureSelection.CutoverHeld);
     fixture?.VerifyLaunch(data, port, certificateThumbprint);
+    if (publishDesktopDiscovery && (fixture is not { NativeDesktop: true } || canvasRoot is null || lifecycle is not null))
+        throw new InvalidDataException("Desktop discovery requires an isolated native desktop launch with an explicit Canvas package.");
     if (fixture is not null)
     {
         data = PrivateCommandDirectory.Open(fixture.Home, executionOwner: true);
@@ -81,7 +92,7 @@ if (certificateThumbprint is null || port is 0 or 443 || !OperatingSystem.IsWind
     return;
 }
 if (!Path.IsPathFullyQualified(data)) throw new ArgumentException("An absolute private per-user data directory is required.");
-if (!Path.IsPathFullyQualified(canvasRoot))
+if (canvasRoot is not null && !Path.IsPathFullyQualified(canvasRoot))
     throw new ArgumentException("The canvas installation root must be an absolute same-machine path; it need not be installed.");
 X509Certificate2 certificate;
 try { certificate = LocalCertificate(certificateThumbprint); }
@@ -202,12 +213,27 @@ using var stopSignal = ServerLauncher.CreateStopSignal(processInstance, fixture 
 using var drainDeadline = fixture is null ? null : new Timer(_ => Environment.Exit(1));
 await using var app = NativeBenchHost.Build(new(port, data, Certificate: certificate, WindowsSignIn: true,
     CanvasInstallRoot: canvasRoot, ServerId: serverId, ProcessInstance: processInstance, ExecutionV2: fixture is not null,
-    NativeDesktop: nativeDesktop), panel, sessions, changes, setup);
+    NativeDesktop: nativeDesktop, DesktopDiscoverySelection: publishDesktopDiscovery ? fixture?.SelectionId : null),
+    panel, sessions, changes, setup);
 using var armDeadline = app.Lifetime.ApplicationStopping.Register(() =>
     drainDeadline?.Change(TimeSpan.FromSeconds(10), Timeout.InfiniteTimeSpan));
 var stopWait = ThreadPool.RegisterWaitForSingleObject(stopSignal, (_, _) => app.Lifetime.StopApplication(),
     null, Timeout.Infinite, executeOnlyOnce: true);
 var stopping = app.Lifetime.ApplicationStopping;
+NativeBenchConsumer? configuredBenchConsumer;
+try
+{
+    configuredBenchConsumer = fixture is null ? null : await NativeBenchConsumerFixture.StartConfiguredAsync(
+        fixture.Root, data, nativeDesktop, app.Lifetime, stopping);
+}
+catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException
+    or Twig.Infrastructure.Config.TwigConfigurationException or System.Security.Cryptography.CryptographicException)
+{
+    Console.Error.WriteLine("The selected owner could not admit its native Bench consumer configuration; no requests admitted.");
+    Environment.ExitCode = 2;
+    return;
+}
+using var benchConsumer = configuredBenchConsumer;
 if (fixture is not null)
 {
     try
@@ -234,10 +260,12 @@ if (fixture is not null)
 var execution = fixture is null ? null : app.Services.GetRequiredService<OwnerCommandEndpoint>();
 await using var commands = fixture is null ? new CommandListener(data, serverId, stopping)
     : new CommandListener(Twig.CommandEndpoint.ExecutionPipe(serverId, processInstance),
-        execution!.ServeAsync, stopping, workers: 12); // Four in-flight effects must not consume the eight acquisition slots.
+        (stream, token) => execution!.ServeAsync(stream, benchConsumer, token), stopping, workers: 12); // Four in-flight effects must not consume the eight acquisition slots.
 await using var legacy = fixture is null ? null : new CommandListener(Twig.CommandEndpoint.PipeName(data, serverId),
     OwnerCommandEndpoint.RefuseLegacyAsync, stopping);
 await app.StartAsync();
+using var discoveryRegistration = publishDesktopDiscovery && fixture is not null && OperatingSystem.IsWindows()
+    ? Twig.DesktopDiscovery.Publish(fixture, serverId, processInstance) : null;
 var endpoint = $"https://localhost:{port}";
 await File.WriteAllTextAsync(Path.Combine(data, "endpoint.json"),
     JsonSerializer.Serialize(new EndpointInfo(endpoint, CanvasAssets.Protocol, serverId,

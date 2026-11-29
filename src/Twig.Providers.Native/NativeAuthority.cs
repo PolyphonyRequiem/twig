@@ -7,7 +7,7 @@ using Twig.Core;
 namespace Twig.Providers.Native;
 
 /// <summary>Authoritative items and attributable effects, never client drafts or cached observations.</summary>
-public sealed class NativeAuthority
+public sealed partial class NativeAuthority
 {
     private const int ApplicationId = 0x54574E41;
     private readonly string connectionString;
@@ -81,21 +81,33 @@ public sealed class NativeAuthority
         await using var db = await Open(ct);
         using var transaction = db.BeginTransaction(deferred: true);
         await CheckIdentity(db, transaction, ct);
+        var items = await ReadItemsAsync(db, transaction, -1, ct);
+        transaction.Commit();
+        return items;
+    }
+
+    private async Task<ImmutableArray<WorkItem>> ReadItemsAsync(SqliteConnection db, SqliteTransaction transaction, int limit,
+        CancellationToken ct)
+    {
         await using var command = db.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "SELECT id,revision,title,description,state FROM native_items ORDER BY id;";
+        command.CommandText = "SELECT id,revision,title,description,state FROM native_items ORDER BY id LIMIT $limit;";
+        command.Parameters.AddWithValue("$limit", limit);
         var items = ImmutableArray.CreateBuilder<WorkItem>();
         await using (var rows = await command.ExecuteReaderAsync(ct))
             while (await rows.ReadAsync(ct))
             {
-                var key = Key(rows.GetInt64(0));
+                var id = rows.GetInt64(0);
+                var revision = rows.GetString(1);
+                if (id <= 0 || string.IsNullOrWhiteSpace(revision) || revision != revision.Trim() || revision.Any(char.IsControl))
+                    throw new NativeFailure(ErrorCode.Partial, "The native authority returned an invalid item identity or revision.");
+                var key = Key(id);
                 items.Add(new(key, NativeProvider.ItemType, FieldValues.Empty
                     .Set(NativeProvider.Title, FieldValue.String(rows.GetString(2)))
                     .Set(NativeProvider.Description, FieldValue.RichText(rows.GetString(3), FieldKind.Markdown))
                     .Set(NativeProvider.StateField, FieldValue.String(rows.GetString(4))),
-                    new(key, rows.GetString(1)), true, resourcesComplete: true));
+                    new(key, revision), true, resourcesComplete: true));
             }
-        transaction.Commit();
         return items.ToImmutable();
     }
 
@@ -134,7 +146,7 @@ public sealed class NativeAuthority
                 ("$hasTitle", op.Fields.TryGetValue(NativeProvider.Title, out _)), ("$title", Text(op.Fields, NativeProvider.Title, "")),
                 ("$hasDescription", op.Fields.TryGetValue(NativeProvider.Description, out _)), ("$description", Text(op.Fields, NativeProvider.Description, "")),
                 ("$hasState", op.Fields.TryGetValue(NativeProvider.StateField, out _)), ("$state", Text(op.Fields, NativeProvider.StateField, "")));
-            if (count != 1) throw new NativeFailure(ErrorCode.Conflict, "The exact native revision changed; no item was written.");
+            if (count != 1) throw new NativeRevisionConflict();
         }
         await Command(db, transaction, """
             INSERT INTO native_effects(attempt,digest,ordinal,seed,item,revision) VALUES($attempt,$digest,$ordinal,$seed,$item,$rev);
@@ -276,7 +288,9 @@ public sealed class NativeAuthority
     }
 }
 
-internal sealed class NativeFailure(Error error) : Exception(error.Message)
+internal sealed class NativeRevisionConflict() : NativeFailure(ErrorCode.Conflict, "The exact native revision changed; no item was written.");
+
+internal class NativeFailure(Error error) : Exception(error.Message)
 {
     internal NativeFailure(ErrorCode code, string message) : this(new Error(code, message)) { }
     internal Error Error { get; } = error;

@@ -2,14 +2,15 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using Microsoft.Win32.SafeHandles;
 
 namespace Twig.Server;
 
-internal static class PrivateCommandDirectory
+internal static partial class PrivateCommandDirectory
 {
     private const UnixFileMode Private = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
 
-    internal static string Open(string path, bool executionOwner = false)
+    internal static string Open(string path, bool executionOwner = false, bool create = true)
     {
         Twig.CommandEndpoint.RequireLocalPath(path);
         var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
@@ -20,6 +21,8 @@ internal static class PrivateCommandDirectory
         var dir = new DirectoryInfo(full);
         for (var ancestor = dir; ancestor != null; ancestor = ancestor.Parent)
             RejectLink(ancestor);
+        if (!create && !dir.Exists)
+            throw new DirectoryNotFoundException("No private server directory is registered.");
         if (OperatingSystem.IsWindows())
         {
             using var identity = WindowsIdentity.GetCurrent();
@@ -78,6 +81,77 @@ internal static class PrivateCommandDirectory
         if (entry.LinkTarget != null || (entry.Exists && entry.Attributes.HasFlag(FileAttributes.ReparsePoint)))
             throw new InvalidDataException("Reparse-point server paths are not supported.");
     }
+
+    [SupportedOSPlatform("windows")]
+    internal static void RequireWindowsPrivateFile(string path)
+    {
+        var file = new FileInfo(path);
+        RejectLink(file);
+        using var identity = WindowsIdentity.GetCurrent();
+        CheckWindows(file.GetAccessControl(), identity.User ?? throw new InvalidOperationException("Missing server owner."));
+    }
+
+    [SupportedOSPlatform("windows")]
+    internal static void RequireWindowsPrivateFile(FileStream file)
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        CheckWindows(file.GetAccessControl(), identity.User ?? throw new InvalidOperationException("Missing server owner."));
+    }
+
+    [SupportedOSPlatform("windows")]
+    internal static FileStream OpenUnlinkedWindowsPrivateFile(string path)
+    {
+        const uint genericRead = 0x80000000, shareRead = 1, openExisting = 3, openReparsePoint = 0x00200000;
+        var handle = CreateFileW(path, genericRead, shareRead, IntPtr.Zero, openExisting, openReparsePoint, IntPtr.Zero);
+        try
+        {
+            const int fileStandardInfo = 1, fileAttributeTagInfo = 9;
+            if (handle.IsInvalid || !GetFileInformationByHandleEx(handle, fileStandardInfo, out var information, 24)
+                || information.Links != 1 || information.DeletePending != 0 || information.Directory != 0
+                || !GetFileAttributesByHandle(handle, fileAttributeTagInfo, out var tag, 8)
+                || ((FileAttributes)tag.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("A single physical private file is required.");
+            var file = new FileStream(handle, FileAccess.Read);
+            RequireWindowsPrivateFile(file);
+            return file;
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileStandardInformation
+    {
+        internal long AllocationSize;
+        internal long EndOfFile;
+        internal uint Links;
+        internal byte DeletePending;
+        internal byte Directory;
+    }
+
+    [LibraryImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetFileInformationByHandleEx(SafeFileHandle file, int informationClass,
+        out FileStandardInformation information, uint size);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileAttributeTagInformation
+    {
+        internal uint Attributes;
+        internal uint Tag;
+    }
+
+    [LibraryImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetFileAttributesByHandle(SafeFileHandle file, int informationClass,
+        out FileAttributeTagInformation information, uint size);
+
+    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security,
+        uint disposition, uint flags, IntPtr template);
 
     [SupportedOSPlatform("windows")]
     private static void CheckWindows(FileSystemSecurity acl, SecurityIdentifier user)

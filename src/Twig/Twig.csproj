@@ -33,6 +33,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Twig.Infrastructure\Twig.Infrastructure.csproj" />
     <ProjectReference Include="..\Twig.RenderTree\Twig.RenderTree.csproj" />
+    <ProjectReference Include="..\Twig.Server.Client\Twig.Server.Client.csproj" />
   </ItemGroup>
 
   <ItemGroup>

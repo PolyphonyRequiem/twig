@@ -13,6 +13,7 @@ twig show 12345
 twig show --id 12345 --refresh -o json
 twig show 12345 -o json --fields System.Title,System.State
 twig show --local-id <original-uuidv7> -o json
+twig show <native-id> --connection <uuid> -o json
 ```
 
 ## Behavior
@@ -29,6 +30,15 @@ hierarchy path, which is not GitHub-qualified.
 permanent publication mapping. It is cache-only, JSON-only, and exclusive with
 another target, refresh, tree, or field projection. Imported GitHub issues use
 numeric native locators, not an arbitrary local UUID registry.
+
+On a matched execution-owner fixture, `--connection` opts into the typed
+server read instead of the cached command. Use the `databaseInstance` UUID
+from the owner's initialized `work\.twig\core-workspace.json` and the
+provider-native item ID (for example, GitHub's opaque issue ID). This mode
+accepts a positional ID or `--id`, plus `-o`; it does not accept cache,
+seed, tree, or field-selection options. The owner uses only that exact
+connection, independently of any Bench or the CLI working directory.
+The read observes the provider without staging or publishing changes.
 
 ## Effects
 

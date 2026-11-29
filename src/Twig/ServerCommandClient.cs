@@ -29,22 +29,7 @@ internal static class ServerCommandClient
             var run = fixture?.VerifyRun();
             var name = run.HasValue ? CommandEndpoint.ExecutionPipe(Guid.Parse(Path.GetFileName(fixture!.Root)), run.Value.Boot)
                 : CommandEndpoint.SelectedPipe();
-            using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut,
-                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, TokenImpersonationLevel.Identification);
-            await pipe.ConnectAsync(1500);
-            if (OperatingSystem.IsWindows())
-            {
-                WindowsCommandPeer.Verify(pipe.SafePipeHandle, readWindowsServerUser);
-                if (run.HasValue) WindowsCommandPeer.VerifyProcess(pipe.SafePipeHandle, run.Value.Pid);
-            }
-            if (run.HasValue)
-            {
-                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-                await CommandProtocol.WriteAsync(pipe, FrameKind.Negotiate, OwnerFixtureSelection.Protocol, deadline.Token);
-                var selected = await CommandProtocol.ReadAsync(pipe, deadline.Token, 128);
-                if (selected != (FrameKind.Negotiate, $"{OwnerFixtureSelection.Protocol}/{run.Value.Boot:D}"))
-                    throw new InvalidDataException("The pipe did not negotiate the selected execution owner.");
-            }
+            using var pipe = await ConnectAsync(name, run, readWindowsServerUser);
             var request = new CommandInvocation(run.HasValue ? 2 : 1, args, Directory.GetCurrentDirectory(),
                 NativeConnectionSetup.ResolveUserHome(), Console.IsOutputRedirected);
             dispatched = true;
@@ -112,6 +97,59 @@ internal static class ServerCommandClient
             return 1;
         }
         finally { if (detach is not null) Console.CancelKeyPress -= detach; }
+    }
+
+    internal static async Task<ItemReadReply> ReadItemAsync(ItemReadRequest request, CancellationToken ct)
+    {
+        var fixture = OwnerFixtureSelection.Read() ?? throw new InvalidOperationException(OwnerFixtureSelection.CutoverHeld);
+        var run = fixture.VerifyRun();
+        using var pipe = await ConnectAsync(CommandEndpoint.ExecutionPipe(Guid.Parse(Path.GetFileName(fixture.Root)), run.Boot), run);
+        await CommandProtocol.WriteAsync(pipe, FrameKind.ItemRead,
+            JsonSerializer.Serialize(request, ItemReadJson.Default.ItemReadRequest), ct);
+        var (kind, json) = await CommandProtocol.ReadAsync(pipe, ct);
+        if (kind != FrameKind.ItemReadReply) throw new InvalidDataException("Unexpected typed item read reply.");
+        var reply = ItemReadWire.DecodeReply(json);
+        if (reply.Item is { } item && (item.Id != request.Id || item.Connection != request.Connection))
+            throw new InvalidDataException("The read reply did not identify the requested item and connection.");
+        return reply;
+    }
+
+    internal static async Task<NativeBenchReadReply> ReadNativeBenchAsync(NativeBenchReadRequest request, CancellationToken ct)
+    {
+        var fixture = OwnerFixtureSelection.Read() ?? throw new InvalidOperationException(OwnerFixtureSelection.CutoverHeld);
+        var run = fixture.VerifyRun();
+        using var pipe = await ConnectAsync(CommandEndpoint.ExecutionPipe(Guid.Parse(Path.GetFileName(fixture.Root)), run.Boot), run);
+        return await NativeBenchReadWire.ReadAsync(pipe, request, ct);
+    }
+
+    private static async Task<NamedPipeClientStream> ConnectAsync(string name, (Guid Boot, int Pid)? run,
+        Func<SafePipeHandle, SecurityIdentifier?>? readWindowsServerUser = null)
+    {
+        var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, TokenImpersonationLevel.Identification);
+        try
+        {
+            await pipe.ConnectAsync(1500);
+            if (OperatingSystem.IsWindows())
+            {
+                WindowsCommandPeer.Verify(pipe.SafePipeHandle, readWindowsServerUser);
+                if (run.HasValue) WindowsCommandPeer.VerifyProcess(pipe.SafePipeHandle, run.Value.Pid);
+            }
+            if (run.HasValue)
+            {
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                await CommandProtocol.WriteAsync(pipe, FrameKind.Negotiate, OwnerFixtureSelection.Protocol, deadline.Token);
+                var selected = await CommandProtocol.ReadAsync(pipe, deadline.Token, 128);
+                if (selected != (FrameKind.Negotiate, $"{OwnerFixtureSelection.Protocol}/{run.Value.Boot:D}"))
+                    throw new InvalidDataException("The pipe did not negotiate the selected execution owner.");
+            }
+            return pipe;
+        }
+        catch
+        {
+            pipe.Dispose();
+            throw;
+        }
     }
 
     private static async Task<string> ReadBodyAsync()

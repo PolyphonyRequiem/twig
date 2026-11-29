@@ -1,16 +1,27 @@
 using System.Buffers.Binary;
 using System.Text.Json;
+using Microsoft.Extensions.Logging.Abstractions;
 using Twig.Commands;
+using Twig.Core;
 using Twig.Infrastructure.Services;
 using Twig.Rendering;
+using Twig.Server.Definitions;
 
 namespace Twig.Server;
 
 internal sealed class OwnerCommandEndpoint(Guid boot, string home, UserBenchStore benches,
-    IServiceProvider? hostServices = null, CancellationToken stopping = default, bool nativeDesktop = false)
+    IServiceProvider? hostServices = null, CancellationToken stopping = default, bool nativeDesktop = false,
+    Func<Guid, string, CancellationToken, Task<Result<WorkItem>>>? itemReader = null,
+    ReviewedFieldEdits? fieldEdits = null, ReviewedSeedPublications? seedPublications = null)
 {
     private readonly OwnerUpdateCommand updates = new(boot, home, benches, hostServices, stopping, nativeDesktop);
-    internal Task DrainAsync() => updates.DrainAsync();
+    private readonly ReviewedFieldEdits edits = fieldEdits ?? new(
+        (connection, ct) => OwnerFieldEditSource.OpenAsync(home, connection, hostServices, nativeDesktop, ct),
+        hostServices?.GetService<ILogger<ReviewedFieldEdits>>() ?? NullLogger<ReviewedFieldEdits>.Instance, stopping);
+    private readonly ReviewedSeedPublications seeds = seedPublications ?? new(
+        (connection, ct) => OwnerFieldEditSource.OpenAsync(home, connection, hostServices, nativeDesktop, ct),
+        hostServices?.GetService<ILogger<ReviewedSeedPublications>>() ?? NullLogger<ReviewedSeedPublications>.Instance, stopping);
+    internal Task DrainAsync() => Task.WhenAll(updates.DrainAsync(), edits.DrainAsync(), seeds.DrainAsync());
     internal async Task<UpdateReply> CanvasUpdate(string[] args, NativeSourceStamp source, string? baseline,
         Func<bool> stillAuthorized, string? frozenText, CancellationToken ct)
     {
@@ -50,7 +61,9 @@ internal sealed class OwnerCommandEndpoint(Guid boot, string home, UserBenchStor
         await CommandProtocol.WriteAsync(client, FrameKind.Exit, "2", token);
     }
 
-    internal async Task ServeAsync(Stream client, CancellationToken token)
+    internal Task ServeAsync(Stream client, CancellationToken token) => ServeAsync(client, null, token);
+
+    internal async Task ServeAsync(Stream client, NativeBenchConsumer? consumer, CancellationToken token)
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
         budget.CancelAfter(TimeSpan.FromSeconds(5));
@@ -58,6 +71,26 @@ internal sealed class OwnerCommandEndpoint(Guid boot, string home, UserBenchStor
         { await Refuse(client, budget.Token); return; }
         await CommandProtocol.WriteAsync(client, FrameKind.Negotiate, $"{OwnerFixtureSelection.Protocol}/{boot:D}", budget.Token);
         var frame = await CommandProtocol.ReadAsync(client, budget.Token, 16384);
+        if (frame.Kind == FrameKind.ItemRead)
+        {
+            await OwnerItemReadEndpoint.ServeAsync(client, frame.Text, itemReader ?? ReadOwnerItemAsync, token);
+            return;
+        }
+        if (frame.Kind == FrameKind.FieldEdit)
+        {
+            await OwnerFieldEditEndpoint.ServeAsync(client, frame.Text, edits, token);
+            return;
+        }
+        if (frame.Kind == FrameKind.SeedPublication)
+        {
+            await OwnerSeedPublicationEndpoint.ServeAsync(client, frame.Text, seeds, token);
+            return;
+        }
+        if (frame.Kind == FrameKind.NativeBenchRead)
+        {
+            await OwnerNativeBenchEndpoint.ServeAsync(client, frame.Text, consumer, token);
+            return;
+        }
         var request = frame.Kind == FrameKind.Invocation ? JsonSerializer.Deserialize(frame.Text, CommandWireJson.Default.CommandInvocation) : null;
         if (request is not { Version: 2 } || !OwnerFixtureSelection.Same(request.MetadataHome, home))
         { await Refuse(client, budget.Token); return; }
@@ -80,6 +113,7 @@ internal sealed class OwnerCommandEndpoint(Guid boot, string home, UserBenchStor
             output.WriteLine(JsonSerializer.Serialize(inventory, DisplayJson.Default.ReleasedPartitions));
             return inventory.Membership.State == "Known" ? 0 : 1;
         }
+
         var result = request.Arguments switch
         {
             ["plan", ..] when !nativeDesktop => await OwnerPlanCommand.ExecuteAsync(home, benches, request.Directory, request.Arguments,
@@ -104,4 +138,7 @@ internal sealed class OwnerCommandEndpoint(Guid boot, string home, UserBenchStor
         await CommandProtocol.WriteAsync(client, FrameKind.Stderr, errors.ToString(), token);
         await CommandProtocol.WriteAsync(client, FrameKind.Exit, result.ToString(System.Globalization.CultureInfo.InvariantCulture), token);
     }
+
+    private Task<Result<WorkItem>> ReadOwnerItemAsync(Guid connection, string id, CancellationToken ct)
+        => NativeSourceReader.ReadItemAsync(Path.Combine(Path.GetDirectoryName(home)!, "work"), connection, id, ct);
 }

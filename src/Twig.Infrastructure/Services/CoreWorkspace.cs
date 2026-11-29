@@ -643,7 +643,7 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
             return Result<Seed>.Fail(ErrorCode.Conflict, "The retained seed type differs; no existing intent was replaced.");
         var draft = new Seed(key, type, previous?.Fields.Overlay(fields) ?? fields,
             parent ?? previous?.Parent, parentRelation ?? previous?.ParentRelation, resource ?? previous?.Resource,
-            links ?? previous?.Links);
+            links ?? previous?.Links) { CaptureRevision = Guid.NewGuid() };
         var committed = await store.CommitAsync(connection, snapshot.Version,
             Copy(snapshot, snapshot.Version + 1, retainedItems: snapshot.RetainedItems.Where(d => d.Key != key).Append(draft)), ct).ConfigureAwait(false);
         return committed.IsSuccess ? Result<Seed>.Ok(draft) : Result<Seed>.Fail(committed.Error);
@@ -666,7 +666,8 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
         if (drafts.All(draft => draft.Resource == resource)) return Result<bool>.Ok(true);
         var keys = drafts.Select(draft => draft.Key).ToHashSet();
         var next = current.Value.RetainedItems.Select(item => item is Seed seed && keys.Contains(seed.Key)
-            ? new Seed(seed.Key, seed.Type, seed.Fields, seed.Parent, seed.ParentRelation, resource, seed.Links) : item);
+            ? new Seed(seed.Key, seed.Type, seed.Fields, seed.Parent, seed.ParentRelation, resource, seed.Links)
+                { CaptureRevision = Guid.NewGuid() } : item);
         var committed = await store.CommitAsync(connection, expectedVersion,
             Copy(current.Value, expectedVersion + 1, retainedItems: next), ct).ConfigureAwait(false);
         return committed.IsSuccess ? Result<bool>.Ok(true) : Result<bool>.Fail(committed.Error);
@@ -685,7 +686,8 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
             || current.Value.Journal.Any(row => row.Status != OpStatus.Planned && current.Value.Plans
                 .Single(plan => plan.Digest == row.Digest).Operations[row.Operation].Item == capture.Key))
             return Result<bool>.Fail(ErrorCode.Indeterminate, "An attempted creation UUID owns this seed; link intent cannot replace its fenced creation.");
-        var changed = new Seed(capture.Key, capture.Type, capture.Fields, parent, parentRelation, capture.Resource, links);
+        var changed = new Seed(capture.Key, capture.Type, capture.Fields, parent, parentRelation, capture.Resource, links)
+            { CaptureRevision = Guid.NewGuid() };
         var drafts = current.Value.RetainedItems.Select(draft => draft.Key == capture.Key ? changed : draft).ToArray();
         var remaining = drafts.OfType<Seed>().Where(draft => !current.Value.Mappings.Any(mapping => mapping.Local == draft.Key)).ToList();
         while (remaining.Count != 0)
@@ -714,7 +716,7 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
                 .Single(plan => plan.Digest == row.Digest).Operations[row.Operation].Item == capture.Key))
             return Result<Seed>.Fail(ErrorCode.Indeterminate, "An attempted UUID owns this seed; edits cannot replace its fenced creation.");
         var changed = new Seed(capture.Key, capture.Type, capture.Fields.Overlay(fields),
-            capture.Parent, capture.ParentRelation, capture.Resource, capture.Links);
+            capture.Parent, capture.ParentRelation, capture.Resource, capture.Links) { CaptureRevision = Guid.NewGuid() };
         var committed = await store.CommitAsync(connection, expectedVersion,
             Copy(current.Value, expectedVersion + 1, retainedItems: current.Value.RetainedItems.Where(draft => draft.Key != capture.Key).Append(changed)), ct).ConfigureAwait(false);
         return committed.IsSuccess ? Result<Seed>.Ok(changed) : Result<Seed>.Fail(committed.Error);
@@ -729,7 +731,7 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
         foreach (var row in captured.Value.Journal.OrderByDescending(row => row.Status == OpStatus.Verified))
         {
             var plan = captured.Value.Plans.Single(plan => plan.Digest == row.Digest);
-            if (plan.Operations[row.Operation].Kind != OpKind.Create || row.Status == OpStatus.Planned
+            if (IsReviewedSeedPlan(plan) || plan.Operations[row.Operation].Kind != OpKind.Create || row.Status == OpStatus.Planned
                 || row.DefinitivelyHadNoEffect) continue;
             if (row.Status is OpStatus.Applied or OpStatus.Applying
                 || connection.Provider.Value == "ado" && row.CanRecheckAcknowledgedCreate)
@@ -760,7 +762,9 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
             var mapping = current.Value.Mappings.SingleOrDefault(mapping => mapping.Local == draft.Key);
             if (mapping is null) continue;
             var row = current.Value.Journal.Single(entry => entry.Digest == mapping.PlanDigest && entry.Operation == mapping.Operation);
-            var op = current.Value.Plans.Single(plan => plan.Digest == row.Digest).Operations[row.Operation];
+            var plan = current.Value.Plans.Single(plan => plan.Digest == row.Digest);
+            if (IsReviewedSeedPlan(plan)) continue;
+            var op = plan.Operations[row.Operation];
             if (row.Status != OpStatus.Verified || op.Item != draft.Key || op.Type != draft.Type || !op.Fields.Equals(draft.Fields)
                 || op.Other != draft.Parent || op.Relation != draft.ParentRelation || op.Resource != draft.Resource
                 || !op.Links.SequenceEqual(draft.Links))
@@ -781,7 +785,7 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
         if (key.IsLocal || remote.Value.Key != key || remote.Value.Revision is null)
             return Result<LocalEdits>.Fail(ErrorCode.Conflict, "The captured edit baseline does not belong to the exact native target.");
         using var operation = ConnectionOperationGate.Acquire(worktreeRoot, exclusive: true);
-        Guid? revision = expectedCapture is null ? null : Guid.CreateVersion7();
+        var revision = Guid.CreateVersion7();
         LocalEdits? draft = null;
         var committed = await LocalCommit.ReduceAsync(store, connection, snapshot =>
         {
@@ -800,13 +804,21 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
     }
 
     internal async Task<Result<CoreDraftPreview>> PreviewDraftAsync(ItemKey key, CancellationToken ct,
-        IEnumerable<Op>? precedingCreates = null, CorePlanReviewCapture? review = null, bool seedPublication = false)
+        IEnumerable<Op>? precedingCreates = null, CorePlanReviewCapture? review = null, bool seedPublication = false,
+        Guid? seedSubmission = null)
     {
         using var operation = ConnectionOperationGate.Acquire(worktreeRoot, exclusive: true);
         var read = await SnapshotAsync(ct).ConfigureAwait(false);
         if (!read.IsSuccess) return Result<CoreDraftPreview>.Fail(read.Error);
         var draft = read.Value.RetainedItems.FirstOrDefault(d => d.Key == Resolve(read.Value, key));
         if (draft is null) return Result<CoreDraftPreview>.Fail(ErrorCode.NotFound, "No local edits or seed exist for the exact target.");
+        if (seedSubmission is not null && (draft is not Seed || draft.Key != key || provider is not IOriginalUpdateProvider))
+        return Result<CoreDraftPreview>.Fail(ErrorCode.Unsupported, "The exact seed must support original-attempt publication.");
+        var seedCapture = seedSubmission is null ? null : ReviewedSeedCapture(draft);
+        if (seedSubmission is not null && seedCapture is null)
+        return Result<CoreDraftPreview>.Fail(ErrorCode.Conflict, "The private seed has no retained revision to review.");
+        if (seedSubmission is not null && read.Value.Mappings.Any(mapping => mapping.Local == key))
+        return Result<CoreDraftPreview>.Fail(ErrorCode.Conflict, "Observe the seed's original publication instead.");
         if (review is not null && !OwnsPlanReview(review))
             return Result<CoreDraftPreview>.Fail(ErrorCode.Conflict, "The operation-local review capture belongs to another exact scope.");
         var discovery = review is null ? await provider.DiscoverSchemaAsync(connection, ct).ConfigureAwait(false)
@@ -880,16 +892,19 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
         if (!current.Value.RetainedItems.Any(d => SameDraft(d, draft)))
             return Result<CoreDraftPreview>.Fail(ErrorCode.Conflict, "Retained intent changed during preview; no intent was silently rebased.");
         var operations = (precedingCreates ?? []).Append(op).ToImmutableArray();
+        var binding = seedSubmission is { } handle && seedCapture is not null
+            ? new ReviewBinding(handle, storeInstance, nativeActor, seedCapture) : null;
         var plan = new Plan(connection, schema.Fingerprint, current.Value.Version, operations,
-            policy.Value.Document.Identity, policy.Value.Document.Revision);
-        var checkedPolicy = await CheckPolicyAsync(plan, schema, policy.Value, ct, review).ConfigureAwait(false);
+            policy.Value.Document.Identity, policy.Value.Document.Revision, binding);
+        var checkedPolicy = await CheckPolicyAsync(plan, schema, policy.Value, ct, review,
+            captureGraph: binding is null ? null : graph => binding = binding with { Graph = graph }).ConfigureAwait(false);
         if (!checkedPolicy.IsSuccess) return Result<CoreDraftPreview>.Fail(checkedPolicy.Error);
         current = await SnapshotAsync(ct).ConfigureAwait(false);
         if (!current.IsSuccess) return Result<CoreDraftPreview>.Fail(current.Error);
         if (!current.Value.RetainedItems.Any(d => SameDraft(d, draft)))
             return Result<CoreDraftPreview>.Fail(ErrorCode.Conflict, "Retained intent changed during policy acquisition.");
         plan = new(connection, schema.Fingerprint, current.Value.Version, operations,
-            policy.Value.Document.Identity, policy.Value.Document.Revision);
+            policy.Value.Document.Identity, policy.Value.Document.Revision, binding);
         var errors = Model.Validate(plan, schema, current.Value, provider.Capabilities);
         return errors.IsEmpty ? Result<CoreDraftPreview>.Ok(new(draft, plan))
             : Result<CoreDraftPreview>.Fail(errors[0] with { Evidence = errors.Select(e => e.Message).ToImmutableArray() });
@@ -1052,11 +1067,24 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
                 relationships: relationships), ct).ConfigureAwait(false);
         return committed.IsSuccess ? Result<bool>.Ok(true) : Result<bool>.Fail(committed.Error);
     }
-    internal async Task<Result<CoreExecution>> ApplyAsync(Plan plan, CancellationToken ct, bool deferSeedDelivery = false,
+    internal Task<Result<CoreExecution>> ApplyAsync(Plan plan, CancellationToken ct, bool deferSeedDelivery = false,
         OriginalUpdate? original = null, IOriginalUpdateBarrier? barrier = null, Func<ItemKey, Task<Result<bool>>>? admitCapture = null)
     {
-        if (original is not null && (barrier is null || original.Plan.Digest != plan.Digest || plan.Review is not { } review
-            || review.Revision != original.Identity.Review || review.Store != storeInstance || review.Actor != nativeActor
+        if (IsReviewedSeedPlan(plan))
+            return Task.FromResult(Result<CoreExecution>.Fail(SeedPublicationOwnerOnly()));
+        if (original is not null && original.Plan.Digest != plan.Digest)
+            return Task.FromResult(Result<CoreExecution>.Fail(ErrorCode.Conflict, "Unsupported original update binding."));
+        return ApplyCoreAsync(plan, ct, deferSeedDelivery, original is null ? null
+            : new(original.Attempt, original.Identity.Review, OwnsTargetClaims: true), barrier, admitCapture);
+    }
+
+    private sealed record OriginalExecution(Guid Attempt, Guid Review, bool OwnsTargetClaims);
+
+    private async Task<Result<CoreExecution>> ApplyCoreAsync(Plan plan, CancellationToken ct, bool deferSeedDelivery,
+        OriginalExecution? original, IOriginalUpdateBarrier? barrier, Func<ItemKey, Task<Result<bool>>>? admitCapture)
+    {
+        if (original is not null && (barrier is null || plan.Review is not { } review
+            || review.Revision != original.Review || review.Store != storeInstance || review.Actor != nativeActor
             || plan.Operations is not [{ Kind: OpKind.Batch or OpKind.Comment or OpKind.Create }] || provider is not IOriginalUpdateProvider))
             return Result<CoreExecution>.Fail(ErrorCode.Conflict, "Unsupported original update binding.");
         if (plan.Connection != connection)
@@ -1108,13 +1136,13 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
                 if (admitCapture is not null && await admitCapture(plan.Operations[ordinal].Item).ConfigureAwait(false) is { IsSuccess: false } refused)
                     return Finish(refused.Error);
                 var attempt = original?.Attempt ?? Guid.NewGuid();
-                using var targets = original is not null || executionRegistryPath is null ? null : ConnectionOperationGate.AcquireCoreTargets(
+                using var targets = original?.OwnsTargetClaims == true || executionRegistryPath is null ? null : ConnectionOperationGate.AcquireCoreTargets(
                     executionRegistryPath, NativeCoreExecution.OperationKeys(plan.Operations[ordinal], current.Value, connection));
                 if (executionRegistryPath is not null && store is Twig.Store.Sqlite.SqliteStore nativeStore)
                 {
                     var admitted = await NativeCoreExecution.AdmitAsync(executionRegistryPath,
                         new(storeInstance, nativeStore.DatabasePath, worktreeRoot, connection),
-                        plan, ordinal, attempt, ct, planned: true, ownerClaims: original is not null).ConfigureAwait(false);
+                        plan, ordinal, attempt, ct, planned: true, ownerClaims: original?.OwnsTargetClaims == true).ConfigureAwait(false);
                     if (!admitted.IsSuccess) return Finish(admitted.Error);
                     admitted.Value.Dispose();
                 }
@@ -1157,6 +1185,7 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
 
     internal Task<Result<bool>> DeliverVerifiedSeedAsync(Plan plan, int ordinal, StoreSnapshot snapshot, CancellationToken ct)
     {
+        if (IsReviewedSeedPlan(plan)) return Task.FromResult(Result<bool>.Fail(SeedPublicationOwnerOnly()));
         var op = plan.Operations[ordinal];
         if (sharedBenches is null || op.Kind != OpKind.Create) return Task.FromResult(Result<bool>.Ok(false));
         var target = snapshot.VerifiedSeedTarget(connection, op.Item, plan.Digest, ordinal);
@@ -1286,7 +1315,7 @@ internal sealed partial class CoreWorkspace(Connection connection, IProvider pro
         && left.Fields.Equals(right.Fields) && (left, right) switch
         {
             (LocalEdits a, LocalEdits b) => a.EditBaseline.Revision == b.EditBaseline.Revision && a.CaptureRevision == b.CaptureRevision,
-            (Seed a, Seed b) => a.Parent == b.Parent && a.ParentRelation == b.ParentRelation
+            (Seed a, Seed b) => a.CaptureRevision == b.CaptureRevision && a.Parent == b.Parent && a.ParentRelation == b.ParentRelation
                 && a.Resource == b.Resource && a.Links.SequenceEqual(b.Links),
             _ => false,
         };

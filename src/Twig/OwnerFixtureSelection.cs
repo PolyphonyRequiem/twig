@@ -105,14 +105,21 @@ internal sealed record OwnerFixtureSelection(string Root, string Home, int Port,
 
     internal static bool Same(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
+    private string Origin => $"https://localhost:{Port}";
+    internal string SelectionId => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{Home}\n{Origin}\n{Certificate}\n{Runtime}")));
+
     internal string Endpoint(bool running)
     {
-        var origin = $"https://localhost:{Port}";
-        var selection = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{Home}\n{origin}\n{Certificate}\n{Runtime}")));
         var id = running || File.Exists(Path.Combine(Home, "server.id"))
             ? Guid.ParseExact(CommandEndpoint.ReadSmall(Path.Combine(Home, "server.id"), 64), "D") : (Guid?)null;
         if (id.HasValue && id != Guid.Parse(Path.GetFileName(Root))) throw new InvalidDataException("Foreign fixture authority.");
-        return $$"""{"origin":"{{origin}}","certificateThumbprint":"{{Certificate}}","selectionId":"{{selection}}","serverId":{{(id.HasValue ? $"\"{id:D}\"" : "null")}}}""";
+        return FormatEndpoint(Port, Certificate, SelectionId, id, null);
+    }
+
+    internal static string FormatEndpoint(int port, string certificate, string selection, Guid? id, Guid? boot)
+    {
+        var execution = boot is { } current ? $",\"executionSession\":\"{Protocol}/{current:D}\"" : "";
+        return $$"""{"origin":"https://localhost:{{port}}","certificateThumbprint":"{{certificate}}","selectionId":"{{selection}}","serverId":{{(id.HasValue ? $"\"{id:D}\"" : "null")}}{{execution}}}""";
     }
 
     internal async Task<string> OperateAsync(string action)

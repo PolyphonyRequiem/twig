@@ -137,6 +137,23 @@ The helper never installs or opens a plugin or publishes
 an edit for you. Remove the temporary developer plugin registration from the
 app after the run. A green preflight alone is not desktop acceptance.
 
+For the same-origin candidate (not the legacy developer plugin), run:
+
+```powershell
+.\eng\Start-DesktopSmoke.ps1 -SameOrigin -PreflightOnly -PackageRoot $package `
+  -CanvasRoot $canvas -Certificate $thumbprint
+```
+
+Use the matched CLI and server and the extracted candidate package that includes
+`canvas-entry.js`. This starts only the disposable native owner, explicitly
+selects the package, checks the anonymous Negotiate challenge, loads the
+verified page and bootstrap as the Windows owner, and checks endpoint discovery
+with the matched CLI. Omit `-PreflightOnly` to hold the fixture for up to 20
+minutes and print its URL for manual browser testing. The pre-seeded
+`Unrelated pin` Bench contains item 1. This mode does not start Copilot or stage
+or install a plugin. HTTP preflight and direct browser navigation are not
+evidence of Copilot SDK discovery, in-panel rendering, or scoped reads.
+
 The underlying fixture runner is also directly callable:
 
 ```powershell

@@ -6,7 +6,8 @@ namespace Twig.Commands;
 
 internal static class ServerLifecycle
 {
-    private const string Usage = "Usage: twig server <start|status|stop|endpoint> [-o human|json|minimal]";
+    private const string Usage = "Usage: twig server <start|status|stop|endpoint> [-o human|json|minimal]\n"
+        + "       twig server endpoint --selection <selectionId> -o json";
 
     internal static async Task<int> RunAsync(string[] args)
     {
@@ -16,6 +17,9 @@ internal static class ServerLifecycle
             Console.WriteLine("Installed start and stop are held pending cold cutover; status and endpoint are inspection only.");
             return 0;
         }
+        if (args is ["server", "endpoint", "--selection", var selection, "-o" or "--output", "json"])
+            return await DiscoverSelectedAsync(selection);
+
         var format = args is [_, _, "-o" or "--output", var value] ? value : "human";
         bool json = format == "json";
         if (args.Length < 2 || args[1] is not ("start" or "status" or "stop" or "endpoint")
@@ -55,6 +59,30 @@ internal static class ServerLifecycle
             return 1;
         }
 
+    }
+
+    private static async Task<int> DiscoverSelectedAsync(string selection)
+    {
+        if (selection.Length != 64 || !selection.All(char.IsAsciiHexDigit))
+        {
+            Error("Use a Twig server selection ID (64 hexadecimal digits).", json: true);
+            return 2;
+        }
+
+        try
+        {
+            var endpoint = await DesktopDiscovery.DiscoverAsync(selection.ToUpperInvariant());
+            _ = ValidateEndpoint(endpoint);
+            Console.WriteLine(endpoint);
+            return 0;
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException
+            or ArgumentException or NotSupportedException or Win32Exception or JsonException or InvalidDataException
+            or KeyNotFoundException or FormatException or OperationCanceledException or HttpRequestException)
+        {
+            Error(error.Message, json: true);
+            return 1;
+        }
     }
 
     private static void Error(string message, bool json) => Console.Error.WriteLine(json

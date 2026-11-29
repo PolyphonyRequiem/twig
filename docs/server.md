@@ -19,10 +19,153 @@ independently versioned releases live in this repository. The optional
 [twig-bench-canvas](https://github.com/PolyphonyRequiem/twig-bench-canvas) package
 owns presentation assets and licenses, not the server or its durable authority.
 
-The server serves same-machine Benches, native item reads, local draft/Plan
-workflows, and human-only Canvas Save/Apply on Windows x64. Linux x64 supports the
-headless command host only; there is no HTTP listener or Canvas fallback.
+On the Windows HTTPS endpoint, `--canvas-root <verified installation root>`
+selects the optional package served at `/canvas` and its static asset routes.
+Without that selection, Twig's API still runs and does not serve loose UI files.
+The page and assets use the existing Windows-owner HTTPS policy, with no
+credential in the URL. Loading the page does not grant access to data: the
+existing scoped API checks still apply. The independent Canvas host remains in
+place pending live Copilot qualification.
+
+The installed server serves same-machine Benches, native item reads, local draft/Plan
+workflows, and human-only Canvas Save/Apply on Windows x64. The installed Linux x64
+command host does not serve Canvas.
 Install the server separately from the CLI before running work-item commands.
+
+### Bench definition authority
+
+Run the same `Twig.Server` executable with `--bench-definitions <absolute-config-path>`
+for a standalone definition authority. Use a loopback `listenAddress` for a local
+authority, or an explicitly selected interface and a trusted TLS certificate for a
+shared authority. This role does not load Canvas assets or provider connections, read
+provider work, resolve membership, or run Plans or Actions.
+
+The private JSON configuration has `authority` (a stable nonempty UUID),
+`listenAddress` (an IP literal), `port`, `database` (an absolute SQLite path with an
+existing parent directory), `certificatePfx` (an absolute path), and `actors`, an
+array of `{ "actor": "<stable actor UUID>", "tokenHash": "<SHA-256 hex>" }` entries.
+When needed, supply the PFX password through `TWIG_BENCH_DEFINITION_PFX_PASSWORD`.
+Use an independently assigned authority UUID for each new authority, and retain
+the UUID and database when changing its endpoint. The authority will not open a
+database labeled for another issuer.
+
+Generate a distinct random 32-byte bearer token per admitted actor and authority.
+Encode it as lowercase hexadecimal, and put the lowercase SHA-256 digest of that
+ASCII string in `tokenHash`. Pass the original token only in `Authorization: Bearer`;
+never put it in a URL or store it with definitions. Credential provisioning and TLS
+trust are operator responsibilities. The actor list is loaded at process start.
+
+All paths start at `/api/v1/bench-definitions/{authority}`:
+
+| Method and suffix | Operation |
+| --- | --- |
+| `POST` (no suffix) | Create from `name`, `rules` and optional `grants`. The actor owns the new definition. Each grant names an admitted `actor` and `access` of `read` or `edit`. |
+| `GET /{id}` | Read the authorized definition, including its opaque `revision`. |
+| `PUT /{id}` | Replace `name` and `rules` with the exact previously read `revision`. Owner and grants are unchanged. |
+| `POST /{id}/copy` | Copy the readable source at the supplied `revision` under `name`. It has a new ID, belongs to the caller, and starts private. |
+| `POST /{id}/release-check` | With the same bearer actor and the single `Twig-Definition-Witness` header returned by `GET`, compare the exact captured definition; send no body. A match returns `204` with no content. |
+
+Each rule specifies `effect` (`include` or `exclude`), `provider`, canonical
+`resourceScope`, `kind`, and a `target` when required. For ADO the scope is the
+collection UUID; for GitHub it is the HTTPS API origin; for Twig it is
+`twig://<native-authority-uuid>`. A `pin` uses a provider-issued native item ID.
+An ADO `saved-query` uses its provider-issued query UUID. `all` has no target.
+These are definitions only: a grant does not authorize evaluating any rule.
+Exact opposing selectors are refused; distinct query IDs are not treated as
+equivalent.
+
+Missing or inaccessible keys return `404` and stale revisions return `409`.
+An unavailable store returns `503` without queuing an edit; an unreachable
+listener is a transport failure, not a local fallback. When a reply is lost,
+read the definition again before deciding whether to send another write.
+
+The witness binds the actor, issuing authority, Bench ID, revision and running
+issuer instance. It grants no access. The release check authenticates again
+and rechecks the definition ACL and revision in one bounded read snapshot.
+Wrong actor or instance and revision changes do not match; missing or withdrawn
+access returns no definition, and storage failure or a timeout is not a match.
+The check confirms only that issuer snapshot, not membership or provider access.
+The native fixture consumer also requires independent native-route and store evidence.
+
+The typed issuer adapter binds one configured HTTPS origin to one authority
+UUID. It sends a caller-supplied bearer only for the request, and only if its
+explicit authority and HTTPS origin match the configured audience. It checks
+the deadline, disables redirects, and requires the `Twig-Definition-Actor` header
+on both successful replies to match the requesting actor (not the Bench owner).
+It uses normal TLS hostname and chain validation, with an optional configured
+trust root. Its confirmation is issuer evidence only; it is not wired into the
+membership resolver as release evidence.
+
+The Windows native consumer checkpoint admits one actor and exact Twig
+authority for the route lifetime. It verifies the actual main database handle
+returned by the SQLite Win32 VFS matches the admitted file, then compares the
+version observed on that same live read-only connection across the issuer check.
+An unsupported VFS cannot supply this evidence. The checkpoint can also capture
+candidate keys for `all` and `pin` rules on that exact native authority, using the
+shared Bench evaluator to apply definition and workspace exclusions. No SQLite
+transaction spans the network call. Route revocation, shutdown, store replacement
+or unavailability, and committed changes refuse the capture without returning
+candidate keys. The host-owned composition pins a
+Windows owner to an explicitly configured issuer actor, issuer origin and
+native connection for one host lifetime. An isolated native desktop fixture can
+opt in by placing a physical `native-bench-consumer.json` in its private owner
+home, with only `authority`, `actor` (nonempty UUIDs) and `origin` (a trusted HTTPS
+origin). The route is selected from that fixture's initialized native workspace;
+the configuration does not accept a database path or any credential.
+An optional `native-bench-issuer.cer` in the same private home supplies one
+bounded DER public trust certificate for this issuer connection only. Links
+and private-key files are refused; hostname and chain verification still
+apply. This does not install or modify system trust.
+
+The matching owner command pipe can then accept a typed read with an
+already-provisioned issuer bearer and its audience/deadline. The connection
+uses the owner-only pipe ACL and verifies the connected Windows identity; the
+client verifies the selected server process and boot before it sends the frame.
+The bearer is not a command argument, environment setting, persisted value,
+or HTTP/Canvas input at the consumer. The pipe can return `current` for an
+explicit Bench on this single native fixture route, with no implicit workspace
+view. Its release point is the issuer's authenticated ACL/revision snapshot:
+the same native handle and its version bracket that snapshot. The route and
+request deadline must still be valid before writing the reply. Request or
+owner cancellation and the credential deadline also cancel a pending write:
+the owner closes an interrupted reply without sending a second frame. Supported issuer
+grants do not change in place and actor admission changes require restarting
+the issuer, which invalidates earlier witnesses. This is not a guarantee against
+changes after the release point or out-of-band filesystem or OS permission
+changes that leave no observable trace. Other providers, last-known evaluation,
+and installed-owner activation are not supported on this pipe.
+
+### Typed Bench membership
+
+The consuming-server resolver accepts an authenticated actor, the issuing
+authority and Bench ID, and separate workspace exclusions. The owner supplies
+the actor's admitted Core connections and any exact binding for each rule's
+resource scope. A binding is not provider authorization and never falls back
+to another connection. Without a binding, exactly one eligible connection is
+required.
+
+The resolver returns current membership only after every rule has completed and
+definition revision, routing, and access have been rechecked. Membership is a
+set of item keys, not provider payloads. Complete empty membership is success;
+partial provider results never return item keys. Before dispatching each
+capture-only provider read, the Core adapter verifies the same binding or sole
+eligible route still applies. After refreshing the definition, the resolver
+revalidates exact item access and saved-query access and membership; item access
+alone does not grant access to a saved query. After those checks, a bounded
+local release witness rechecks the actor's access and exact definition revision
+without another remote refresh or a write lock. These are independent checks,
+not an atomic transaction across the definition authority and providers. An
+authority adapter that can only fetch definitions, such as a remote GET-only
+client, cannot release membership without equivalent release evidence.
+
+Definition caching is optional and disabled by default. A consuming owner may
+supply a bounded cache with a current actor-and-definition eligibility policy.
+An outage may then expose the actor's last-known definition and observation
+time, but evaluating it requires an explicit request for its exact revision.
+Successful evaluation remains last-known and requires current provider access
+and a final local check of the exact cached observation and its eligibility.
+Missing or denied definitions never fall back. This typed capability does not
+add an HTTP or Canvas route.
 
 ### Isolated execution-owner qualification (Windows)
 

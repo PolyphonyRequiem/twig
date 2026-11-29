@@ -5,7 +5,7 @@ using Twig.Core;
 
 namespace Twig.Store.Sqlite;
 
-public sealed class SqliteStore : IStore
+public sealed partial class SqliteStore : IStore
 {
     private const int ApplicationId = 0x54574353; // TWCS, not a legacy Twig cache.
     private const int SchemaVersion = 4;
@@ -189,16 +189,7 @@ public sealed class SqliteStore : IStore
                 next.Version, WorkspacePublication.Hash(document));
             if (step is not null)
                 await publication!.Begin(DatabasePath, step, WorkspacePublication.Footprint(before, next), ct);
-            await using var command = db.CreateCommand();
-            command.Transaction = transaction;
-            command.CommandText = """
-                INSERT INTO core_snapshots(connection, version, document) VALUES($connection, $version, $document)
-                ON CONFLICT(connection) DO UPDATE SET version=excluded.version, document=excluded.document;
-                """;
-            command.Parameters.AddWithValue("$connection", Persistence.ConnectionText(connection));
-            command.Parameters.AddWithValue("$version", next.Version);
-            command.Parameters.AddWithValue("$document", document);
-            await command.ExecuteNonQueryAsync(ct);
+            await WriteSnapshot(db, transaction, connection, next.Version, document, ct);
             if (step is not null) WorkspacePublication.Record(transaction, step);
             ct.ThrowIfCancellationRequested();
             transaction.Commit();
@@ -226,6 +217,21 @@ public sealed class SqliteStore : IStore
         {
             return Result<long>.Fail(ErrorCode.StorageUnavailable, $"Cannot commit clean-core snapshot; transaction rolled back. {ex.Message}");
         }
+    }
+
+    private static async Task WriteSnapshot(SqliteConnection db, SqliteTransaction transaction, Connection connection,
+        long version, string document, CancellationToken ct)
+    {
+        await using var command = db.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            INSERT INTO core_snapshots(connection, version, document) VALUES($connection, $version, $document)
+            ON CONFLICT(connection) DO UPDATE SET version=excluded.version, document=excluded.document;
+            """;
+        command.Parameters.AddWithValue("$connection", Persistence.ConnectionText(connection));
+        command.Parameters.AddWithValue("$version", version);
+        command.Parameters.AddWithValue("$document", document);
+        await command.ExecuteNonQueryAsync(ct);
     }
 
     private static async Task<StoreSnapshot> Read(SqliteConnection db, SqliteTransaction transaction,

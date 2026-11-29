@@ -92,6 +92,13 @@ internal static partial class PrivateCommandDirectory
     }
 
     [SupportedOSPlatform("windows")]
+    internal static void RequireWindowsPrivateFile(FileStream file)
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        CheckWindows(file.GetAccessControl(), identity.User ?? throw new InvalidOperationException("Missing server owner."));
+    }
+
+    [SupportedOSPlatform("windows")]
     internal static FileStream OpenUnlinkedWindowsPrivateFile(string path)
     {
         const uint genericRead = 0x80000000, shareRead = 1, openExisting = 3, openReparsePoint = 0x00200000;
@@ -104,8 +111,9 @@ internal static partial class PrivateCommandDirectory
                 || !GetFileAttributesByHandle(handle, fileAttributeTagInfo, out var tag, 8)
                 || ((FileAttributes)tag.Attributes & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidDataException("A single physical private file is required.");
-            RequireWindowsPrivateFile(path);
-            return new FileStream(handle, FileAccess.Read);
+            var file = new FileStream(handle, FileAccess.Read);
+            RequireWindowsPrivateFile(file);
+            return file;
         }
         catch
         {

@@ -81,9 +81,18 @@ public sealed partial class NativeAuthority
         await using var db = await Open(ct);
         using var transaction = db.BeginTransaction(deferred: true);
         await CheckIdentity(db, transaction, ct);
+        var items = await ReadItemsAsync(db, transaction, -1, ct);
+        transaction.Commit();
+        return items;
+    }
+
+    private async Task<ImmutableArray<WorkItem>> ReadItemsAsync(SqliteConnection db, SqliteTransaction transaction, int limit,
+        CancellationToken ct)
+    {
         await using var command = db.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "SELECT id,revision,title,description,state FROM native_items ORDER BY id;";
+        command.CommandText = "SELECT id,revision,title,description,state FROM native_items ORDER BY id LIMIT $limit;";
+        command.Parameters.AddWithValue("$limit", limit);
         var items = ImmutableArray.CreateBuilder<WorkItem>();
         await using (var rows = await command.ExecuteReaderAsync(ct))
             while (await rows.ReadAsync(ct))
@@ -95,7 +104,6 @@ public sealed partial class NativeAuthority
                     .Set(NativeProvider.StateField, FieldValue.String(rows.GetString(4))),
                     new(key, rows.GetString(1)), true, resourcesComplete: true));
             }
-        transaction.Commit();
         return items.ToImmutable();
     }
 

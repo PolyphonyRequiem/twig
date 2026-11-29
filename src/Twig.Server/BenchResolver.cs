@@ -78,7 +78,7 @@ internal abstract record BenchMembership
 internal sealed class BenchResolver(IBenchDefinitionSource definitions, IBenchMembershipProvider provider)
 {
     private const int MaxPagesPerRule = 128;
-    private const int MaxObservedKeys = 4096;
+    internal const int MaxObservedKeys = 4096;
 
     internal async Task<BenchDefinitionRead> ReadDefinitionAsync(Guid actor, BenchKey key, CancellationToken ct)
     {
@@ -137,7 +137,7 @@ internal sealed class BenchResolver(IBenchDefinitionSource definitions, IBenchMe
         }
 
         var resources = definition.Content.Rules.Select(rule => rule.Resource).ToHashSet();
-        var rules = definition.Content.Rules.Concat(workspaceExclusions.Where(rule => resources.Contains(rule.Resource))).Distinct();
+        var rules = RulesWithWorkspaceExclusions(definition, workspaceExclusions);
         var routes = new Dictionary<BenchResource, SelectedBenchRoute>();
         foreach (var resource in resources)
         {
@@ -150,45 +150,11 @@ internal sealed class BenchResolver(IBenchDefinitionSource definitions, IBenchMe
             routes.Add(resource, route);
         }
 
-        var members = new HashSet<ItemKey>();
-        var excluded = new HashSet<ItemKey>();
-        var absent = new HashSet<ItemKey>();
-        var revisions = new Dictionary<ItemKey, Revision>();
-        var savedQueries = new Dictionary<(SelectedBenchRoute Route, BenchSelector Selector), HashSet<ItemKey>>();
-        foreach (var rule in rules)
-        {
-            var route = routes[rule.Resource];
-            var selected = rule.Effect switch
-            {
-                BenchRuleEffect.Include => members,
-                BenchRuleEffect.Exclude => excluded,
-                _ => throw new InvalidDataException("Unknown Bench rule effect.")
-            };
-            var read = await ObserveSelectorAsync(actor, route, rule.Selector, ct);
-            if (!read.IsSuccess) return Refuse(Failure(read.Error));
-            if (read.Value.Count == 0 && PinKey(route.Route, rule.Selector) is { } missing)
-            {
-                if (revisions.ContainsKey(missing)) return Refuse(BenchFailure.Incomplete);
-                absent.Add(missing);
-            }
-            foreach (var (item, revision) in read.Value)
-            {
-                if (absent.Contains(item) || revisions.TryGetValue(item, out var previous) && previous != revision)
-                    return Refuse(BenchFailure.Incomplete);
-                revisions[item] = revision;
-                if (revisions.Count > MaxObservedKeys) return Refuse(BenchFailure.Incomplete);
-                selected.Add(item);
-            }
-            if (rule.Selector is BenchSelector.SavedQuery)
-            {
-                var source = (route, rule.Selector);
-                if (savedQueries.TryGetValue(source, out var previouslyObserved))
-                {
-                    if (!previouslyObserved.SetEquals(read.Value.Keys)) return Refuse(BenchFailure.Changed);
-                }
-                else savedQueries.Add(source, read.Value.Keys.ToHashSet());
-            }
-        }
+        Task<Result<QueryPage>> ReadPage(SelectedBenchRoute route, BenchSelector selector, string? cursor, CancellationToken token) =>
+            provider.ReadAsync(actor, route, selector, cursor, token);
+        var evaluated = await CaptureRulesAsync(rules, routes, ReadPage, ct);
+        if (!evaluated.IsSuccess) return Refuse(Failure(evaluated.Error));
+        var captured = evaluated.Value;
 
         var refreshed = await ReadDefinitionAsync(actor, key, ct);
         switch (refreshed)
@@ -208,16 +174,16 @@ internal sealed class BenchResolver(IBenchDefinitionSource definitions, IBenchMe
         }
 
         // The authority refresh can await I/O while provider access is withdrawn.
-        foreach (var ((route, selector), observedKeys) in savedQueries)
+        foreach (var ((route, selector), observedKeys) in captured.SavedQueries)
         {
-            var read = await ObserveSelectorAsync(actor, route, selector, ct);
+            var read = await ObserveSelectorAsync(route, selector, ReadPage, ct);
             if (!read.IsSuccess) return Refuse(Failure(read.Error));
             if (!observedKeys.SetEquals(read.Value.Keys)) return Refuse(BenchFailure.Changed);
         }
 
         foreach (var original in routes.Values)
         {
-            var keys = revisions.Keys.Where(key => key.BelongsTo(original.Route.Connection)).ToImmutableArray();
+            var keys = captured.ObservedKeys.Where(key => key.BelongsTo(original.Route.Connection)).ToImmutableArray();
             if (!keys.IsEmpty)
             {
                 var readable = await provider.ValidateItemsAsync(actor, original, keys, ct);
@@ -237,16 +203,75 @@ internal sealed class BenchResolver(IBenchDefinitionSource definitions, IBenchMe
         }
 
         ct.ThrowIfCancellationRequested();
-        members.ExceptWith(excluded);
-        var complete = members.OrderBy(item => item.Provider?.Value, StringComparer.Ordinal)
-            .ThenBy(item => item.ResourceScope, StringComparer.Ordinal)
-            .ThenBy(item => item.NativeId, StringComparer.Ordinal).ToImmutableArray();
         if (CheckDefinitionForRelease(actor, key, definition.Revision, lastKnown, ct) is { } stale)
             return Refuse(stale);
         ct.ThrowIfCancellationRequested();
         return lastKnown is null
-            ? new BenchMembership.Current(definition.Revision, complete)
-            : new BenchMembership.LastKnown(definition.Revision, lastKnown.ObservedAt, complete);
+            ? new BenchMembership.Current(definition.Revision, captured.Members)
+            : new BenchMembership.LastKnown(definition.Revision, lastKnown.ObservedAt, captured.Members);
+    }
+
+    internal static IEnumerable<BenchRule> RulesWithWorkspaceExclusions(BenchDefinition definition,
+        ImmutableArray<BenchRule> workspaceExclusions)
+    {
+        var resources = definition.Content.Rules.Select(rule => rule.Resource).ToHashSet();
+        return definition.Content.Rules.Concat(workspaceExclusions.Where(rule => resources.Contains(rule.Resource))).Distinct();
+    }
+
+    internal sealed record RuleCapture(ImmutableArray<ItemKey> Members, ImmutableArray<ItemKey> ObservedKeys,
+        Dictionary<(SelectedBenchRoute Route, BenchSelector Selector), HashSet<ItemKey>> SavedQueries);
+
+    internal static async Task<Result<RuleCapture>> CaptureRulesAsync(IEnumerable<BenchRule> rules,
+        IReadOnlyDictionary<BenchResource, SelectedBenchRoute> routes,
+        Func<SelectedBenchRoute, BenchSelector, string?, CancellationToken, Task<Result<QueryPage>>> readPage, CancellationToken ct)
+    {
+        static Result<RuleCapture> Incomplete() =>
+            Result<RuleCapture>.Fail(ErrorCode.Partial, "The provider did not return consistent complete membership.");
+        var members = new HashSet<ItemKey>();
+        var excluded = new HashSet<ItemKey>();
+        var absent = new HashSet<ItemKey>();
+        var revisions = new Dictionary<ItemKey, Revision>();
+        var savedQueries = new Dictionary<(SelectedBenchRoute, BenchSelector), HashSet<ItemKey>>();
+        foreach (var rule in rules)
+        {
+            if (!routes.TryGetValue(rule.Resource, out var route))
+                return Result<RuleCapture>.Fail(ErrorCode.PolicyViolation, "No route is admitted for a selector.");
+            var selected = rule.Effect switch
+            {
+                BenchRuleEffect.Include => members,
+                BenchRuleEffect.Exclude => excluded,
+                _ => throw new InvalidDataException("Unknown Bench rule effect.")
+            };
+            var read = await ObserveSelectorAsync(route, rule.Selector, readPage, ct);
+            if (!read.IsSuccess) return Result<RuleCapture>.Fail(read.Error);
+            if (read.Value.Count == 0 && PinKey(route.Route, rule.Selector) is { } missing)
+            {
+                if (revisions.ContainsKey(missing)) return Incomplete();
+                absent.Add(missing);
+            }
+            foreach (var (item, revision) in read.Value)
+            {
+                if (absent.Contains(item) || revisions.TryGetValue(item, out var previous) && previous != revision)
+                    return Incomplete();
+                revisions[item] = revision;
+                if (revisions.Count > MaxObservedKeys) return Incomplete();
+                selected.Add(item);
+            }
+            if (rule.Selector is BenchSelector.SavedQuery)
+            {
+                var source = (route, rule.Selector);
+                if (savedQueries.TryGetValue(source, out var previouslyObserved))
+                {
+                    if (!previouslyObserved.SetEquals(read.Value.Keys))
+                        return Result<RuleCapture>.Fail(ErrorCode.Conflict, "A saved query changed during capture.");
+                }
+                else savedQueries.Add(source, read.Value.Keys.ToHashSet());
+            }
+        }
+        members.ExceptWith(excluded);
+        return Result<RuleCapture>.Ok(new(members.OrderBy(item => item.Provider?.Value, StringComparer.Ordinal)
+            .ThenBy(item => item.ResourceScope, StringComparer.Ordinal)
+            .ThenBy(item => item.NativeId, StringComparer.Ordinal).ToImmutableArray(), [.. revisions.Keys], savedQueries));
     }
 
     private BenchFailure? CheckDefinitionForRelease(Guid actor, BenchKey key, string revision, BenchKnownDefinition? lastKnown,
@@ -263,8 +288,9 @@ internal sealed class BenchResolver(IBenchDefinitionSource definitions, IBenchMe
         return known.Definition.Revision == revision && known.ObservedAt == lastKnown.ObservedAt ? null : BenchFailure.Changed;
     }
 
-    private async Task<Result<Dictionary<ItemKey, Revision>>> ObserveSelectorAsync(Guid actor, SelectedBenchRoute route,
-        BenchSelector selector, CancellationToken ct)
+    private static async Task<Result<Dictionary<ItemKey, Revision>>> ObserveSelectorAsync(SelectedBenchRoute route,
+        BenchSelector selector, Func<SelectedBenchRoute, BenchSelector, string?, CancellationToken, Task<Result<QueryPage>>> readPage,
+        CancellationToken ct)
     {
         static Result<Dictionary<ItemKey, Revision>> Incomplete() =>
             Result<Dictionary<ItemKey, Revision>>.Fail(ErrorCode.Partial, "The provider did not return a complete selector result.");
@@ -275,7 +301,7 @@ internal sealed class BenchResolver(IBenchDefinitionSource definitions, IBenchMe
         do
         {
             ct.ThrowIfCancellationRequested();
-            var result = await provider.ReadAsync(actor, route, selector, cursor, ct);
+            var result = await readPage(route, selector, cursor, ct);
             if (!result.IsSuccess) return Result<Dictionary<ItemKey, Revision>>.Fail(result.Error);
             var page = result.Value;
             if (page.Items.IsDefault || page.Complete != (page.Continuation is null)
@@ -292,7 +318,7 @@ internal sealed class BenchResolver(IBenchDefinitionSource definitions, IBenchMe
         return Result<Dictionary<ItemKey, Revision>>.Ok(items);
     }
 
-    private static ItemKey? PinKey(BenchRoute route, BenchSelector selector) => selector is BenchSelector.Pin pin
+    internal static ItemKey? PinKey(BenchRoute route, BenchSelector selector) => selector is BenchSelector.Pin pin
         ? ItemKey.Remote(route.Connection.Provider, route.Connection.ResourceScope, pin.NativeId) : null;
 
     private async Task<BenchRouteSelection> SelectAsync(Guid actor, BenchResource resource, CancellationToken ct)

@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Runtime.InteropServices;
 using Microsoft.Data.Sqlite;
 using Microsoft.Win32.SafeHandles;
@@ -50,6 +51,22 @@ public sealed partial class NativeAuthority
             return true;
         });
 
+        internal Task<Result<ImmutableArray<WorkItem>>> CaptureItemsAsync(int maximumItems, CancellationToken ct) =>
+            NativeGuard.Run(async () =>
+            {
+                ct.ThrowIfCancellationRequested();
+                if (maximumItems <= 0 || maximumItems == int.MaxValue)
+                    throw new NativeFailure(ErrorCode.InvalidInput, "A bounded native item capture is required.");
+                RequireActualBenchFile(db, identity);
+                using var transaction = db.BeginTransaction(deferred: true);
+                if (await authority.ReadBenchVersionAsync(db, transaction, identity, ct) != version)
+                    throw new NativeFailure(ErrorCode.Conflict, "The native authority changed before membership capture.");
+                var items = await authority.ReadItemsAsync(db, transaction, maximumItems + 1, ct);
+                if (items.Length > maximumItems)
+                    throw new NativeFailure(ErrorCode.Partial, "The native authority exceeds the Bench capture bound.");
+                return items;
+            });
+
         public void Dispose()
         {
             db.Dispose();
@@ -62,6 +79,12 @@ public sealed partial class NativeAuthority
         ct.ThrowIfCancellationRequested();
         RequireActualBenchFile(db, identity);
         using var transaction = db.BeginTransaction(deferred: true);
+        return await ReadBenchVersionAsync(db, transaction, identity, ct);
+    }
+
+    private async Task<long> ReadBenchVersionAsync(SqliteConnection db, SqliteTransaction transaction, BenchFileIdentity identity,
+        CancellationToken ct)
+    {
         await CheckIdentity(db, transaction, ct);
         await using var command = db.CreateCommand();
         command.Transaction = transaction;

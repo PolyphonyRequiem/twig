@@ -100,11 +100,14 @@ The Windows native consumer checkpoint admits one actor and exact Twig
 authority for the route lifetime. It verifies the actual main database handle
 returned by the SQLite Win32 VFS matches the admitted file, then compares the
 version observed on that same live read-only connection across the issuer check.
-An unsupported VFS cannot supply this evidence. It does not keep a SQLite transaction open across the
-network call. Explicit route revocation, shutdown, an unavailable or replaced
-file, or committed data changes refuse the check. This checkpoint returns no
-membership and is not wired to the native host. It does not track arbitrary
-out-of-band filesystem or OS permission changes that leave no observable trace.
+An unsupported VFS cannot supply this evidence. The checkpoint can also capture
+candidate keys for `all` and `pin` rules on that exact native authority, using the
+shared Bench evaluator to apply definition and workspace exclusions. No SQLite
+transaction spans the network call. Route revocation, shutdown, store replacement
+or unavailability, and committed changes refuse the capture without returning
+candidate keys. This checkpoint does not publish membership and is not wired to
+the native host. It cannot track out-of-band filesystem or OS permission changes
+that leave no observable trace.
 
 ### Typed Bench membership
 

@@ -140,6 +140,65 @@ public sealed class BenchDefinitionHttpTests
     }
 
     [Theory]
+    [InlineData("stable")]
+    [InlineData("content-changed")]
+    [InlineData("wrong-scope")]
+    [InlineData("unsupported-selector")]
+    public async Task NativeMembershipCaptureUsesTheWitnessedStoreAndExactScope(string scenario)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var root = new TestDirectory();
+        var authority = Guid.NewGuid();
+        var native = (await NativeAuthority.CreateAsync(Path.Combine(root.Path, "capture.db"))).Value;
+        ExecuteNative("INSERT INTO native_items(revision,title,description,state) VALUES ('r1','one','','Open'),('r2','two','','Open'),('r3','three','','Open');");
+        var dispatches = 0;
+        await using var app = await Start(root, authority, configure: peer => peer.Use(async (context, next) =>
+        {
+            if (context.Request.Path.Value?.EndsWith("/release-check", StringComparison.Ordinal) == true)
+            {
+                Interlocked.Increment(ref dispatches);
+                if (scenario == "content-changed") ExecuteNative("UPDATE native_items SET title='changed',revision='r4' WHERE id=1;");
+            }
+            await next(context);
+        }));
+        using var owner = Client(root, app, OwnerToken);
+        var scope = native.Connection.ResourceScope;
+        var rules = scenario switch
+        {
+            "wrong-scope" => $$"""[{"effect":"include","kind":"all","provider":"twig","resourceScope":"twig://{{Guid.NewGuid():D}}"}]""",
+            "unsupported-selector" => $$"""[{"effect":"include","kind":"saved-query","provider":"ado","resourceScope":"{{Guid.NewGuid():D}}","target":"{{Guid.NewGuid():D}}"}]""",
+            _ => $$"""[{"effect":"exclude","kind":"pin","target":"2","provider":"twig","resourceScope":"{{scope}}"},{"effect":"include","kind":"all","provider":"twig","resourceScope":"{{scope}}"}]"""
+        };
+        using var created = await Send(owner, HttpMethod.Post, AuthorityPath(authority), $$"""{"name":"Native Bench","rules":{{rules}}}""");
+        var (path, revision) = await Identity(created);
+        using var issuer = new RemoteBenchIssuer(new(app.Urls.Single()), authority, root.Certificate);
+        var credential = RequestCredential(OwnerId, OwnerToken, app, authority);
+        using var route = (await OwnedNativeBenchRoute.AdmitAsync(OwnerId, native.DatabasePath, native.Connection, default)).Value;
+        var capture = (await issuer.CaptureAsync(credential, Key(authority, path), default)).Value;
+        var exclude = BenchRule.Parse(new("exclude", "twig", scope, "pin", "3"));
+
+        var result = await route.CaptureMembershipAsync(issuer, credential, capture, [exclude], default);
+
+        if (scenario == "stable")
+        {
+            Assert.Equal(revision, result.Value.DefinitionRevision);
+            Assert.Equal(ItemKey.Remote(native.Connection.Provider, scope, "1"), Assert.Single(result.Value.CandidateKeys));
+        }
+        else Assert.Equal(scenario == "content-changed" ? ErrorCode.Conflict : ErrorCode.Unsupported, result.Error.Code);
+        Assert.Equal(scenario is "stable" or "content-changed" ? 1 : 0, Volatile.Read(ref dispatches));
+
+        void ExecuteNative(string sql)
+        {
+            using var db = new SqliteConnection(new SqliteConnectionStringBuilder
+            { DataSource = native.DatabasePath, Pooling = false }.ToString());
+            db.Open();
+            using var command = db.CreateCommand();
+            command.CommandText = sql;
+            Assert.True(command.ExecuteNonQuery() > 0);
+        }
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task RemoteConsumerDoesNotDispatchABearerToTheWrongAudience(bool wrongAuthority)

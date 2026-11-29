@@ -14,8 +14,9 @@ namespace Twig.Server.Definitions;
 
 internal static class BenchDefinitionHost
 {
-    private const string Collection = "/api/v1/bench-definitions";
-    private const string WitnessHeader = "Twig-Definition-Witness";
+    internal const string Collection = "/api/v1/bench-definitions";
+    internal const string WitnessHeader = "Twig-Definition-Witness";
+    internal const string ActorHeader = "Twig-Definition-Actor";
     internal static BenchDefinitionJson Json { get; } = new(new(JsonSerializerDefaults.Web)
     {
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
@@ -93,6 +94,7 @@ internal static class BenchDefinitionHost
             var actor = Actor(context);
             if (issuer != store.Authority || store.Read(actor, id) is not { } definition) return NotFound();
             context.Response.Headers[WitnessHeader] = Convert.ToHexStringLower(Witness(actor, issuer, id, definition.Revision));
+            context.Response.Headers[ActorHeader] = actor.ToString("D");
             return Definition(definition);
         });
         group.MapPost("/{issuer:guid}/{id:guid}/release-check", (HttpContext context, Guid issuer, Guid id) =>
@@ -105,9 +107,10 @@ internal static class BenchDefinitionHost
             context.RequestAborted.ThrowIfCancellationRequested();
             if (issuer != store.Authority || store.ReadReleaseRevision(actor, id) is not { } revision) return NotFound();
             context.RequestAborted.ThrowIfCancellationRequested();
-            return CryptographicOperations.FixedTimeEquals(Convert.FromHexString(token), Witness(actor, issuer, id, revision))
-                ? (IResult)TypedResults.NoContent()
-                : Problem(409, "DefinitionChanged", "The captured definition could not be confirmed.");
+            if (!CryptographicOperations.FixedTimeEquals(Convert.FromHexString(token), Witness(actor, issuer, id, revision)))
+                return Problem(409, "DefinitionChanged", "The captured definition could not be confirmed.");
+            context.Response.Headers[ActorHeader] = actor.ToString("D");
+            return TypedResults.NoContent();
         });
         group.MapPut("/{issuer:guid}/{id:guid}", async (HttpContext context, Guid issuer, Guid id) =>
         {

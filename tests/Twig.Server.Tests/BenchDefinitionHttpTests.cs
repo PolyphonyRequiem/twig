@@ -5,7 +5,10 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
+using Twig.Core;
 using Twig.Server.Definitions;
 using Xunit;
 
@@ -13,6 +16,107 @@ namespace Twig.Server.Tests;
 
 public sealed class BenchDefinitionHttpTests
 {
+    [Fact]
+    public async Task RemoteConsumerConfirmsTheExactIssuerSnapshotForItsActor()
+    {
+        using var root = new TestDirectory();
+        var authority = Guid.NewGuid();
+        await using var app = await Start(root, authority);
+        using var owner = Client(root, app, OwnerToken);
+        using var created = await Send(owner, HttpMethod.Post, AuthorityPath(authority), $$"""
+            {"name":"Private Bench","rules":[],"grants":[{"actor":"{{ViewerId:D}}","access":"read"}]}
+            """);
+        var (path, revision) = await Identity(created);
+        var key = Key(authority, path);
+        using var consumer = new RemoteBenchIssuer(new(app.Urls.Single()), authority, root.Certificate);
+        var viewer = RequestCredential(ViewerId, ViewerToken);
+
+        var capture = await consumer.CaptureAsync(viewer, key, default);
+        Assert.True(capture.IsSuccess);
+        Assert.Equal(revision, capture.Value.Definition.Revision);
+        Assert.Equal(OwnerId, capture.Value.Definition.Owner);
+        var compared = await consumer.ConfirmAsync(viewer, capture.Value, default);
+        Assert.True(compared.IsSuccess);
+        Assert.Equal(BenchIssuerConfirmation.ExactIssuerSnapshot, compared.Value);
+    }
+
+    [Fact]
+    public async Task RemoteConsumerRefusesChangedExpiredDeniedAndDiscontinuedCaptures()
+    {
+        using var root = new TestDirectory();
+        var authority = Guid.NewGuid();
+        await using var app = await Start(root, authority);
+        var origin = new Uri(app.Urls.Single());
+        using var consumer = new RemoteBenchIssuer(origin, authority, root.Certificate);
+        using var owner = Client(root, app, OwnerToken);
+        using var created = await Send(owner, HttpMethod.Post, AuthorityPath(authority), """{"name":"Private Bench","rules":[]}""");
+        var (path, revision) = await Identity(created);
+        var key = Key(authority, path);
+        var credential = RequestCredential(OwnerId, OwnerToken);
+        var captured = (await consumer.CaptureAsync(credential, key, default)).Value;
+        var wrongActor = await consumer.CaptureAsync(RequestCredential(ViewerId, OwnerToken), key, default);
+        Assert.Equal(ErrorCode.PolicyViolation, wrongActor.Error.Code);
+        var denied = await consumer.ConfirmAsync(new(OwnerId, OtherToken, credential.ExpiresAt), captured, default);
+        Assert.Equal(ErrorCode.NotFound, denied.Error.Code);
+        var expired = await consumer.ConfirmAsync(new(OwnerId, OwnerToken, DateTimeOffset.UtcNow.AddSeconds(-1)), captured, default);
+        Assert.Equal(ErrorCode.PolicyViolation, expired.Error.Code);
+        var wrongIssuer = await consumer.CaptureAsync(credential, key with { Authority = Guid.NewGuid() }, default);
+        Assert.Equal(ErrorCode.InvalidInput, wrongIssuer.Error.Code);
+
+        using var edited = await Send(owner, HttpMethod.Put, path, $$"""{"revision":"{{revision}}","name":"Edited","rules":[]}""");
+        Assert.Equal(HttpStatusCode.OK, edited.StatusCode);
+        Assert.Equal(ErrorCode.Conflict, (await consumer.ConfirmAsync(credential, captured, default)).Error.Code);
+        var preRestart = (await consumer.CaptureAsync(credential, key, default)).Value;
+        await app.StopAsync();
+        Assert.Equal(ErrorCode.Unavailable, (await consumer.ConfirmAsync(credential, preRestart, default)).Error.Code);
+
+        await using var restarted = await Start(root, authority, port: origin.Port);
+        Assert.Equal(ErrorCode.Conflict, (await consumer.ConfirmAsync(credential, preRestart, default)).Error.Code);
+        var fresh = (await consumer.CaptureAsync(credential, key, default)).Value;
+        Assert.True((await consumer.ConfirmAsync(credential, fresh, default)).IsSuccess);
+        await using var anotherOrigin = await Start(root, authority);
+        using var wrongOrigin = new RemoteBenchIssuer(new(anotherOrigin.Urls.Single()), authority, root.Certificate);
+        Assert.Equal(ErrorCode.PolicyViolation, (await wrongOrigin.ConfirmAsync(credential, fresh, default)).Error.Code);
+        using var untrusted = new RemoteBenchIssuer(origin, authority);
+        Assert.Equal(ErrorCode.Unavailable, (await untrusted.CaptureAsync(credential, key, default)).Error.Code);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("duplicate")]
+    [InlineData("malformed")]
+    [InlineData("redirect")]
+    public async Task RemoteConsumerRejectsInvalidActorEvidenceAndRedirects(string invalid)
+    {
+        using var root = new TestDirectory();
+        var authority = Guid.NewGuid();
+        var key = new BenchKey(authority, Guid.NewGuid());
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [] });
+        builder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback, 0,
+            endpoint => endpoint.UseHttps(root.Certificate)));
+        await using var peer = builder.Build();
+        var redirected = false;
+        peer.MapGet("/redirected", () => { redirected = true; return Results.Ok(); });
+        peer.MapGet($"{AuthorityPath(authority)}/{key.Id:D}", (HttpContext context) =>
+        {
+            if (invalid == "redirect") return Results.Redirect("/redirected");
+            if (invalid != "missing")
+                context.Response.Headers[BenchDefinitionHost.ActorHeader] =
+                    invalid == "duplicate" ? new Microsoft.Extensions.Primitives.StringValues([OwnerId.ToString("D"), OwnerId.ToString("D")])
+                    : invalid == "malformed" ? "not-an-actor" : OwnerId.ToString("D");
+            context.Response.Headers[WitnessHeader] = new string('a', 64);
+            return Results.Text($$"""{"authority":"{{authority:D}}","id":"{{key.Id:D}}","owner":"{{OwnerId:D}}","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"Example","rules":[]}""",
+                "application/json");
+        });
+        await peer.StartAsync();
+        using var consumer = new RemoteBenchIssuer(new(peer.Urls.Single()), authority, root.Certificate);
+
+        var result = await consumer.CaptureAsync(RequestCredential(OwnerId, OwnerToken), key, default);
+
+        Assert.Equal(ErrorCode.Partial, result.Error.Code);
+        Assert.False(redirected);
+    }
+
     [Fact]
     public async Task ExactDefinitionReleaseCheckReturnsOnlyAnAcknowledgement()
     {
@@ -333,6 +437,9 @@ public sealed class BenchDefinitionHttpTests
     }
 
     private const string Collection = "/api/v1/bench-definitions";
+    private static BenchKey Key(Guid authority, string path) => new(authority, Guid.Parse(path[(path.LastIndexOf('/') + 1)..]));
+    private static BenchIssuerRequestCredential RequestCredential(Guid actor, string token) =>
+        new(actor, token, DateTimeOffset.UtcNow.AddMinutes(2));
     private const string WitnessHeader = "Twig-Definition-Witness";
     private static string ReleaseWitness(HttpResponseMessage response) =>
         Assert.Single(response.Headers.GetValues(WitnessHeader));
@@ -362,9 +469,9 @@ public sealed class BenchDefinitionHttpTests
 
     private static string DatabasePath(TestDirectory root, Guid authority) => Path.Combine(root.Path, $"{authority:D}.db");
 
-    private static async Task<WebApplication> Start(TestDirectory root, Guid authority, bool includeOwner = true)
+    private static async Task<WebApplication> Start(TestDirectory root, Guid authority, bool includeOwner = true, int port = 0)
     {
-        var app = BenchDefinitionHost.Build(new(IPAddress.Loopback, 0), root.Certificate, authority,
+        var app = BenchDefinitionHost.Build(new(IPAddress.Loopback, port), root.Certificate, authority,
             DatabasePath(root, authority), includeOwner
                 ? [new(OwnerId, Digest(OwnerToken)), new(OtherId, Digest(OtherToken)), new(ViewerId, Digest(ViewerToken))]
                 : [new(OtherId, Digest(OtherToken)), new(ViewerId, Digest(ViewerToken))]);
@@ -408,8 +515,11 @@ public sealed class BenchDefinitionHttpTests
         private static X509Certificate2 MakeCertificate()
         {
             using var key = RSA.Create(2048);
-            using var certificate = new CertificateRequest("CN=127.0.0.1", key, HashAlgorithmName.SHA256,
-                RSASignaturePadding.Pkcs1).CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
+            var request = new CertificateRequest("CN=127.0.0.1", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            var name = new SubjectAlternativeNameBuilder();
+            name.AddIpAddress(IPAddress.Loopback);
+            request.CertificateExtensions.Add(name.Build());
+            using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
             return X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pfx), null);
         }
 

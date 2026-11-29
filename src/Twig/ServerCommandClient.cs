@@ -114,6 +114,14 @@ internal static class ServerCommandClient
         return reply;
     }
 
+    internal static async Task<NativeBenchReadReply> ReadNativeBenchAsync(NativeBenchReadRequest request, CancellationToken ct)
+    {
+        var fixture = OwnerFixtureSelection.Read() ?? throw new InvalidOperationException(OwnerFixtureSelection.CutoverHeld);
+        var run = fixture.VerifyRun();
+        using var pipe = await ConnectAsync(CommandEndpoint.ExecutionPipe(Guid.Parse(Path.GetFileName(fixture.Root)), run.Boot), run);
+        return await NativeBenchReadWire.ReadAsync(pipe, request, ct);
+    }
+
     private static async Task<NamedPipeClientStream> ConnectAsync(string name, (Guid Boot, int Pid)? run,
         Func<SafePipeHandle, SecurityIdentifier?>? readWindowsServerUser = null)
     {

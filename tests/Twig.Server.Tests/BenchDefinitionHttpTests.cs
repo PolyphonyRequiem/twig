@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.IO.Pipes;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -11,6 +12,9 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 using Twig.Core;
+using Twig.Infrastructure.Auth;
+using Twig.Infrastructure.Config;
+using Twig.Infrastructure.Services;
 using Twig.Providers.Native;
 using Twig.Server.Definitions;
 using Xunit;
@@ -88,6 +92,140 @@ public sealed class BenchDefinitionHttpTests
         Assert.Equal(ErrorCode.Unavailable, (await consumer.CaptureAsync(principal, credential, key, [], default)).Error.Code);
         await consumingHost.StopAsync();
         Assert.Equal(ErrorCode.PolicyViolation, (await consumer.CaptureAsync(principal, credential, key, [], default)).Error.Code);
+    }
+
+    [Theory]
+    [InlineData("matching")]
+    [InlineData("wrong-actor")]
+    [InlineData("wrong-origin")]
+    [InlineData("wrong-issuer")]
+    [InlineData("malformed")]
+    [InlineData("cross-scope")]
+    [InlineData("shutdown")]
+    [InlineData("not-configured")]
+    public async Task OwnerPipeCarriesRequestScopedIssuerProofToTheNativeConsumer(string scenario)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var root = new TestDirectory();
+        var authority = Guid.NewGuid();
+        var native = (await NativeAuthority.CreateAsync(Path.Combine(root.Path, "pipe-native.db"))).Value;
+        var gets = 0;
+        var compares = 0;
+        var paused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var issuingHost = await Start(root, authority, configure: app => app.Use(async (context, next) =>
+        {
+            if (HttpMethods.IsGet(context.Request.Method)) Interlocked.Increment(ref gets);
+            if (context.Request.Path.Value?.EndsWith("/release-check", StringComparison.Ordinal) == true)
+            {
+                Interlocked.Increment(ref compares);
+                if (scenario == "shutdown")
+                {
+                    paused.TrySetResult();
+                    await resume.Task.WaitAsync(context.RequestAborted);
+                }
+            }
+            await next(context);
+        }));
+        using var owner = Client(root, issuingHost, OwnerToken);
+        var scope = scenario == "cross-scope" ? $"twig://{Guid.NewGuid():D}" : native.Connection.ResourceScope;
+        using var created = await Send(owner, HttpMethod.Post, AuthorityPath(authority), $$"""
+            {"name":"Native Bench","rules":[{"effect":"include","kind":"all","provider":"twig","resourceScope":"{{scope}}"}]}
+            """);
+        var (path, revision) = await Identity(created);
+        var origin = new Uri(issuingHost.Urls.Single());
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [] });
+        await using var consumingHost = builder.Build();
+        using var consumer = (await NativeBenchConsumer.StartAsync(
+            new(OwnerId, authority, origin, native.DatabasePath, native.Connection, root.Certificate), consumingHost.Lifetime, default)).Value;
+        var boot = Guid.NewGuid();
+        var name = $"twig-bench-pipe-{boot:N}";
+        var endpoint = new OwnerCommandEndpoint(boot, root.Path, new Twig.Infrastructure.Services.UserBenchStore(Path.Combine(root.Path, "benches.db")));
+        await using var listener = new CommandListener(name,
+            (stream, ct) => endpoint.ServeAsync(stream, scenario == "not-configured" ? null : consumer, ct),
+            consumingHost.Lifetime.ApplicationStopping);
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, TokenImpersonationLevel.Identification);
+        await pipe.ConnectAsync(deadline.Token);
+        await CommandProtocol.WriteAsync(pipe, FrameKind.Negotiate, "local-execution-v2", deadline.Token);
+        Assert.Equal((FrameKind.Negotiate, $"local-execution-v2/{boot:D}"), await CommandProtocol.ReadAsync(pipe, deadline.Token));
+        var key = Key(authority, path);
+        var request = new NativeBenchReadRequest(1, scenario == "wrong-issuer" ? Guid.NewGuid() : authority, key.Id,
+            scenario == "wrong-actor" ? OtherId : OwnerId, scenario == "wrong-origin" ? "https://127.0.0.1:1/" : origin.AbsoluteUri, OwnerToken,
+            DateTimeOffset.UtcNow.AddMinutes(2));
+        var payload = JsonSerializer.Serialize(request, NativeBenchReadJson.Default.NativeBenchReadRequest);
+        if (scenario == "malformed") payload = payload.Replace("\"version\":1", "\"version\":1,\"version\":1", StringComparison.Ordinal);
+        await CommandProtocol.WriteAsync(pipe, FrameKind.NativeBenchRead, payload, deadline.Token);
+        if (scenario == "shutdown")
+        {
+            try
+            {
+                await paused.Task.WaitAsync(deadline.Token);
+                consumingHost.Lifetime.StopApplication();
+                await Assert.ThrowsAnyAsync<IOException>(() => CommandProtocol.ReadAsync(pipe, deadline.Token));
+                Assert.Equal(1, Volatile.Read(ref gets));
+                Assert.Equal(1, Volatile.Read(ref compares));
+            }
+            finally { resume.TrySetResult(); }
+            return;
+        }
+
+        var (kind, response) = await CommandProtocol.ReadAsync(pipe, deadline.Token);
+        Assert.Equal(FrameKind.NativeBenchReadReply, kind);
+        Assert.DoesNotContain(OwnerToken, response);
+        var reply = NativeBenchReadWire.DecodeReply(response);
+        if (scenario == "matching")
+        {
+            Assert.Equal("captured", reply.Outcome);
+            Assert.Equal(revision, reply.Capture?.Revision);
+            Assert.Empty(reply.Capture!.Items);
+        }
+        else
+        {
+            Assert.Equal(scenario switch
+            {
+                "wrong-issuer" or "malformed" => "invalid-request",
+                "cross-scope" => "unavailable",
+                _ => "denied"
+            }, reply.Outcome);
+            Assert.Null(reply.Capture);
+        }
+        Assert.Equal(scenario is "matching" or "cross-scope" ? 1 : 0, Volatile.Read(ref gets));
+        Assert.Equal(scenario == "matching" ? 1 : 0, Volatile.Read(ref compares));
+    }
+
+    [Fact]
+    public async Task IsolatedConsumerConfigurationUsesOnlyItsInitializedFixtureAndDoesNotAcceptCredentials()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var root = new TestDirectory();
+        var home = Directory.CreateDirectory(Path.Combine(root.Path, "home")).FullName;
+        var work = Directory.CreateDirectory(Path.Combine(root.Path, "work")).FullName;
+        var metadata = Directory.CreateDirectory(Path.Combine(work, ".twig")).FullName;
+        const string database = "consumer-config";
+        var settings = new TwigConfiguration { Provider = "twig", NativeDatabase = database };
+        var paths = TwigPaths.BuildPaths(metadata, settings, work);
+        await File.WriteAllTextAsync(Path.Combine(work, "twig.json"), $$"""{"provider":"twig","nativeDatabase":"{{database}}"}""");
+        var initialized = await new CoreNativeWorkspaceHost(paths, new ConnectionBindingService(home), database)
+            .InitializeAsync(Path.Combine(metadata, "core.db"), default, effects: null);
+        Assert.True(initialized.IsSuccess);
+        await using var app = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [] }).Build();
+        Assert.Null(await NativeBenchConsumerFixture.StartConfiguredAsync(root.Path, home, true, app.Lifetime, default));
+        var config = Path.Combine(home, NativeBenchConsumerFixture.ConfigurationName);
+        await File.WriteAllTextAsync(config, $$"""{"authority":"{{Guid.NewGuid():D}}","actor":"{{OwnerId:D}}","origin":"https://127.0.0.1:12345/"}""");
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            NativeBenchConsumerFixture.StartConfiguredAsync(root.Path, home, false, app.Lifetime, default));
+        using (var started = await NativeBenchConsumerFixture.StartConfiguredAsync(root.Path, home, true, app.Lifetime, default))
+        {
+            Assert.NotNull(started);
+            Assert.Equal(initialized.Value.Source.Connection.ResourceScope, started.ResourceScope);
+        }
+        await File.WriteAllTextAsync(config, $$"""{"authority":"{{Guid.NewGuid():D}}","actor":"{{OwnerId:D}}","origin":"https://127.0.0.1:12345/","bearer":"not-permitted"}""");
+        await Assert.ThrowsAsync<JsonException>(() =>
+            NativeBenchConsumerFixture.StartConfiguredAsync(root.Path, home, true, app.Lifetime, default));
+        SqliteConnection.ClearAllPools();
     }
 
     [Theory]

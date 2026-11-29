@@ -17,10 +17,12 @@ internal sealed class NativeBenchConsumer : IDisposable
     private readonly OwnedNativeBenchRoute route;
     private readonly CancellationToken stopping;
     private int disposed;
+    internal string ResourceScope { get; }
 
     private NativeBenchConsumer(string owner, Guid issuerActor, RemoteBenchIssuer issuer,
-        OwnedNativeBenchRoute route, CancellationToken stopping) =>
-        (this.owner, this.issuerActor, this.issuer, this.route, this.stopping) = (owner, issuerActor, issuer, route, stopping);
+        OwnedNativeBenchRoute route, CancellationToken stopping, string resourceScope) =>
+        (this.owner, this.issuerActor, this.issuer, this.route, this.stopping, ResourceScope) =
+        (owner, issuerActor, issuer, route, stopping, resourceScope);
 
     internal static async Task<Result<NativeBenchConsumer>> StartAsync(NativeBenchConsumerOptions options,
         IHostApplicationLifetime lifetime, CancellationToken ct)
@@ -44,7 +46,8 @@ internal sealed class NativeBenchConsumer : IDisposable
                 options.NativeConnection, lifetime.ApplicationStopping, ct);
             if (!admitted.IsSuccess) return Result<NativeBenchConsumer>.Fail(admitted.Error);
             transferred = true;
-            return Result<NativeBenchConsumer>.Ok(new(owner, options.IssuerActor, issuer, admitted.Value, lifetime.ApplicationStopping));
+            return Result<NativeBenchConsumer>.Ok(new(owner, options.IssuerActor, issuer, admitted.Value,
+                lifetime.ApplicationStopping, options.NativeConnection.ResourceScope));
         }
         finally
         {

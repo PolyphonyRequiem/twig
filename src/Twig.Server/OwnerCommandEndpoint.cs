@@ -5,6 +5,7 @@ using Twig.Commands;
 using Twig.Core;
 using Twig.Infrastructure.Services;
 using Twig.Rendering;
+using Twig.Server.Definitions;
 
 namespace Twig.Server;
 
@@ -60,7 +61,9 @@ internal sealed class OwnerCommandEndpoint(Guid boot, string home, UserBenchStor
         await CommandProtocol.WriteAsync(client, FrameKind.Exit, "2", token);
     }
 
-    internal async Task ServeAsync(Stream client, CancellationToken token)
+    internal Task ServeAsync(Stream client, CancellationToken token) => ServeAsync(client, null, token);
+
+    internal async Task ServeAsync(Stream client, NativeBenchConsumer? consumer, CancellationToken token)
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
         budget.CancelAfter(TimeSpan.FromSeconds(5));
@@ -81,6 +84,11 @@ internal sealed class OwnerCommandEndpoint(Guid boot, string home, UserBenchStor
         if (frame.Kind == FrameKind.SeedPublication)
         {
             await OwnerSeedPublicationEndpoint.ServeAsync(client, frame.Text, seeds, token);
+            return;
+        }
+        if (frame.Kind == FrameKind.NativeBenchRead)
+        {
+            await OwnerNativeBenchEndpoint.ServeAsync(client, frame.Text, consumer, token);
             return;
         }
         var request = frame.Kind == FrameKind.Invocation ? JsonSerializer.Deserialize(frame.Text, CommandWireJson.Default.CommandInvocation) : null;

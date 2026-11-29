@@ -109,10 +109,20 @@ candidate keys. This checkpoint does not publish membership and is not wired to
 the native transport. It cannot track out-of-band filesystem or OS permission
 changes that leave no observable trace. The host-owned composition pins a
 Windows owner to an explicitly configured issuer actor, issuer origin and
-native connection for one host lifetime. It requires the already authenticated
-Windows principal and an already provisioned, request-scoped issuer credential
-from its caller. The installed owner does not yet provision these credentials
-or expose a remote membership operation.
+native connection for one host lifetime. An isolated native desktop fixture can
+opt in by placing a physical `native-bench-consumer.json` in its private owner
+home, with only `authority`, `actor` (nonempty UUIDs) and `origin` (a trusted HTTPS
+origin). The route is selected from that fixture's initialized native workspace;
+the configuration does not accept a database path or any credential.
+
+The matching owner command pipe can then accept a typed read with an
+already-provisioned issuer bearer and its audience/deadline. The connection
+uses the owner-only pipe ACL and verifies the connected Windows identity; the
+client verifies the selected server process and boot before it sends the frame.
+The bearer is not a command argument, environment setting, persisted value,
+or HTTP/Canvas input at the consumer. The result is a scoped candidate capture,
+not `Current` membership. There is no CLI command or installed-owner default
+for this fixture capability.
 
 ### Typed Bench membership
 

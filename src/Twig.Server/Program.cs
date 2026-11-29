@@ -220,6 +220,20 @@ using var armDeadline = app.Lifetime.ApplicationStopping.Register(() =>
 var stopWait = ThreadPool.RegisterWaitForSingleObject(stopSignal, (_, _) => app.Lifetime.StopApplication(),
     null, Timeout.Infinite, executeOnlyOnce: true);
 var stopping = app.Lifetime.ApplicationStopping;
+NativeBenchConsumer? configuredBenchConsumer;
+try
+{
+    configuredBenchConsumer = fixture is null ? null : await NativeBenchConsumerFixture.StartConfiguredAsync(
+        fixture.Root, data, nativeDesktop, app.Lifetime, stopping);
+}
+catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException
+    or Twig.Infrastructure.Config.TwigConfigurationException)
+{
+    Console.Error.WriteLine("The selected owner could not admit its native Bench consumer configuration; no requests admitted.");
+    Environment.ExitCode = 2;
+    return;
+}
+using var benchConsumer = configuredBenchConsumer;
 if (fixture is not null)
 {
     try
@@ -246,7 +260,7 @@ if (fixture is not null)
 var execution = fixture is null ? null : app.Services.GetRequiredService<OwnerCommandEndpoint>();
 await using var commands = fixture is null ? new CommandListener(data, serverId, stopping)
     : new CommandListener(Twig.CommandEndpoint.ExecutionPipe(serverId, processInstance),
-        execution!.ServeAsync, stopping, workers: 12); // Four in-flight effects must not consume the eight acquisition slots.
+        (stream, token) => execution!.ServeAsync(stream, benchConsumer, token), stopping, workers: 12); // Four in-flight effects must not consume the eight acquisition slots.
 await using var legacy = fixture is null ? null : new CommandListener(Twig.CommandEndpoint.PipeName(data, serverId),
     OwnerCommandEndpoint.RefuseLegacyAsync, stopping);
 await app.StartAsync();

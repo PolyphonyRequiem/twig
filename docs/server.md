@@ -97,9 +97,10 @@ trust root. Its confirmation is issuer evidence only; it is not wired into the
 membership resolver as release evidence.
 
 The Windows native consumer checkpoint admits one actor and exact Twig
-authority for the route lifetime. It compares the native database's file
-identity and the version observed on the same live read-only SQLite connection
-across the issuer check. It does not keep a SQLite transaction open across the
+authority for the route lifetime. It verifies the actual main database handle
+returned by the SQLite Win32 VFS matches the admitted file, then compares the
+version observed on that same live read-only connection across the issuer check.
+An unsupported VFS cannot supply this evidence. It does not keep a SQLite transaction open across the
 network call. Explicit route revocation, shutdown, an unavailable or replaced
 file, or committed data changes refuse the check. This checkpoint returns no
 membership and is not wired to the native host. It does not track arbitrary

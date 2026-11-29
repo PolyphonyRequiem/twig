@@ -1,3 +1,4 @@
+using Microsoft.Data.Sqlite;
 using Shouldly;
 using Twig.Core;
 using Twig.Providers.Native;
@@ -21,6 +22,28 @@ public sealed class NativeProviderTests : IDisposable
         result.IsSuccess.ShouldBeFalse();
         result.Error.Code.ShouldBe(ErrorCode.Conflict);
         result.Error.Message.ShouldContain("Not an authority database for the Twig provider");
+    }
+
+    [Fact]
+    public async Task ActualSqliteHandleRejectsACopyEvenWhenTheAdmittedPathAgainNamesTheOriginal()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var path = Path.Combine(root, "authority.db");
+        (await NativeAuthority.CreateAsync(path)).IsSuccess.ShouldBeTrue();
+        using var admitted = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var identity = NativeAuthority.ReadFileIdentity(admitted);
+        var copied = Path.Combine(root, "copy.db");
+        File.Copy(path, copied);
+        // A live connection to the copy and a current pathname for the original are the two
+        // observations a path ABA would leave. Cloning the bytes preserves the logical source ID.
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder
+        { DataSource = copied, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
+        db.Open();
+        using var current = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        NativeAuthority.ReadFileIdentity(current).ShouldBe(identity);
+
+        var mismatch = Should.Throw<NativeFailure>(() => NativeAuthority.RequireActualBenchFile(db, identity));
+        mismatch.Error.Code.ShouldBe(ErrorCode.Conflict);
     }
 
     [Fact]

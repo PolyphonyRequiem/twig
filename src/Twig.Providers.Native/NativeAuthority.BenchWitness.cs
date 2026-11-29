@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using Microsoft.Data.Sqlite;
 using Microsoft.Win32.SafeHandles;
+using SQLitePCL;
 using Twig.Core;
 
 namespace Twig.Providers.Native;
@@ -59,6 +60,7 @@ public sealed partial class NativeAuthority
     private async Task<long> ReadBenchVersionAsync(SqliteConnection db, BenchFileIdentity identity, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        RequireActualBenchFile(db, identity);
         using var transaction = db.BeginTransaction(deferred: true);
         await CheckIdentity(db, transaction, ct);
         await using var command = db.CreateCommand();
@@ -72,13 +74,41 @@ public sealed partial class NativeAuthority
         return version;
     }
 
+    internal static void RequireActualBenchFile(SqliteConnection db, BenchFileIdentity expected)
+    {
+        const int win32GetHandle = 29;
+        if (!OperatingSystem.IsWindows() || raw.GetNativeLibraryName() != "e_sqlite3" || db.Handle is not { } sqlite)
+            throw new NativeFailure(ErrorCode.Unsupported, "The native SQLite connection cannot prove its physical file identity.");
+        var acquired = false;
+        try
+        {
+            sqlite.DangerousAddRef(ref acquired);
+            if (SqliteFileControl(sqlite.DangerousGetHandle(), "main", win32GetHandle, out var actual) != raw.SQLITE_OK
+                || actual == IntPtr.Zero || actual == new IntPtr(-1))
+                throw new NativeFailure(ErrorCode.Unsupported, "The SQLite VFS did not provide its main database file handle.");
+            using var borrowed = new SafeFileHandle(actual, ownsHandle: false);
+            if (ReadFileIdentity(borrowed) != expected)
+                throw new NativeFailure(ErrorCode.Conflict, "SQLite did not open the admitted native authority file.");
+        }
+        catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            throw new NativeFailure(ErrorCode.Unsupported, "The bundled SQLite file-control operation is unavailable.");
+        }
+        finally
+        {
+            if (acquired) sqlite.DangerousRelease();
+        }
+    }
+
     private FileStream OpenNamedFile() =>
         new(DatabasePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 
-    internal static BenchFileIdentity ReadFileIdentity(FileStream file)
+    internal static BenchFileIdentity ReadFileIdentity(FileStream file) => ReadFileIdentity(file.SafeFileHandle);
+
+    private static BenchFileIdentity ReadFileIdentity(SafeFileHandle file)
     {
         const int fileIdInfo = 18;
-        if (!GetFileInformationByHandleEx(file.SafeFileHandle, fileIdInfo, out var identity, 24)
+        if (!GetFileInformationByHandleEx(file, fileIdInfo, out var identity, 24)
             || identity is { Low: 0, High: 0 })
             throw new NativeFailure(ErrorCode.Unavailable, "The native authority has no supported file identity.");
         return identity;
@@ -91,4 +121,8 @@ public sealed partial class NativeAuthority
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool GetFileInformationByHandleEx(SafeFileHandle file, int informationClass,
         out BenchFileIdentity identity, uint size);
+
+    [LibraryImport("e_sqlite3", EntryPoint = "sqlite3_file_control", StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
+    private static partial int SqliteFileControl(IntPtr db, string schema, int operation, out IntPtr argument);
 }

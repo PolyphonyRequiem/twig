@@ -97,12 +97,16 @@ public sealed partial class NativeAuthority
         await using (var rows = await command.ExecuteReaderAsync(ct))
             while (await rows.ReadAsync(ct))
             {
-                var key = Key(rows.GetInt64(0));
+                var id = rows.GetInt64(0);
+                var revision = rows.GetString(1);
+                if (id <= 0 || string.IsNullOrWhiteSpace(revision) || revision != revision.Trim() || revision.Any(char.IsControl))
+                    throw new NativeFailure(ErrorCode.Partial, "The native authority returned an invalid item identity or revision.");
+                var key = Key(id);
                 items.Add(new(key, NativeProvider.ItemType, FieldValues.Empty
                     .Set(NativeProvider.Title, FieldValue.String(rows.GetString(2)))
                     .Set(NativeProvider.Description, FieldValue.RichText(rows.GetString(3), FieldKind.Markdown))
                     .Set(NativeProvider.StateField, FieldValue.String(rows.GetString(4))),
-                    new(key, rows.GetString(1)), true, resourcesComplete: true));
+                    new(key, revision), true, resourcesComplete: true));
             }
         return items.ToImmutable();
     }

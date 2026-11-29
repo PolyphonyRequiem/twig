@@ -144,6 +144,8 @@ public sealed class BenchDefinitionHttpTests
     [InlineData("content-changed")]
     [InlineData("wrong-scope")]
     [InlineData("unsupported-selector")]
+    [InlineData("malformed-id")]
+    [InlineData("malformed-revision")]
     public async Task NativeMembershipCaptureUsesTheWitnessedStoreAndExactScope(string scenario)
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -151,6 +153,8 @@ public sealed class BenchDefinitionHttpTests
         var authority = Guid.NewGuid();
         var native = (await NativeAuthority.CreateAsync(Path.Combine(root.Path, "capture.db"))).Value;
         ExecuteNative("INSERT INTO native_items(revision,title,description,state) VALUES ('r1','one','','Open'),('r2','two','','Open'),('r3','three','','Open');");
+        if (scenario == "malformed-id") ExecuteNative("UPDATE native_items SET id=-1 WHERE id=2;");
+        if (scenario == "malformed-revision") ExecuteNative("UPDATE native_items SET revision=' ' WHERE id=2;");
         var dispatches = 0;
         await using var app = await Start(root, authority, configure: peer => peer.Use(async (context, next) =>
         {
@@ -184,7 +188,16 @@ public sealed class BenchDefinitionHttpTests
             Assert.Equal(revision, result.Value.DefinitionRevision);
             Assert.Equal(ItemKey.Remote(native.Connection.Provider, scope, "1"), Assert.Single(result.Value.CandidateKeys));
         }
-        else Assert.Equal(scenario == "content-changed" ? ErrorCode.Conflict : ErrorCode.Unsupported, result.Error.Code);
+        else
+        {
+            Assert.False(result.IsSuccess);
+            Assert.Equal(scenario switch
+            {
+                "content-changed" => ErrorCode.Conflict,
+                "malformed-id" or "malformed-revision" => ErrorCode.Partial,
+                _ => ErrorCode.Unsupported
+            }, result.Error.Code);
+        }
         Assert.Equal(scenario is "stable" or "content-changed" ? 1 : 0, Volatile.Read(ref dispatches));
 
         void ExecuteNative(string sql)

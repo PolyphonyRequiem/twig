@@ -445,6 +445,38 @@ public sealed class OwnerUpdateProcessTests(Xunit.Abstractions.ITestOutputHelper
                 status.RootElement.GetProperty("desktopDeveloperMode").GetString().ShouldBe("native-only-v1");
                 var desktopRun = await File.ReadAllLinesAsync(Path.Combine(home, "owner.run"));
                 status.RootElement.GetProperty("executionSession").GetString().ShouldBe($"local-execution-v2/{desktopRun[0]}");
+                var discovery = await Cli(null, "server", "endpoint", "-o", "json");
+                discovery.Code.ShouldBe(0, discovery.Error);
+                using var discovered = JsonDocument.Parse(discovery.Output);
+                var selection = discovered.RootElement.GetProperty("selectionId").GetString()!;
+                Task<(int Code, string Output, string Error)> Selected(string selector) =>
+                    Cli(null, "server", "endpoint", "--selection", selector, "-o", "json");
+                var exact = await Selected(selection);
+                exact.Code.ShouldBe(0, exact.Error);
+                using var matched = JsonDocument.Parse(exact.Output);
+                matched.RootElement.GetProperty("origin").GetString().ShouldBe($"https://localhost:{port}");
+                matched.RootElement.GetProperty("certificateThumbprint").GetString().ShouldBe(certificate);
+                matched.RootElement.GetProperty("selectionId").GetString().ShouldBe(selection);
+                matched.RootElement.GetProperty("serverId").GetString().ShouldBe(id);
+                matched.RootElement.GetProperty("executionSession").GetString().ShouldBe($"local-execution-v2/{desktopRun[0]}");
+                await RefusesSelection("https://localhost:9999");
+                await RefusesSelection(new string('0', 64));
+                var runPath = Path.Combine(home, "owner.run");
+                var savedRun = await File.ReadAllTextAsync(runPath);
+                try
+                {
+                    await File.WriteAllTextAsync(runPath, Guid.NewGuid().ToString("D") + savedRun[36..]);
+                    await RefusesSelection(selection);
+                }
+                finally { await File.WriteAllTextAsync(runPath, savedRun); }
+                var serverIdPath = Path.Combine(home, "server.id");
+                var savedId = await File.ReadAllTextAsync(serverIdPath);
+                try
+                {
+                    await File.WriteAllTextAsync(serverIdPath, Guid.NewGuid().ToString("D"));
+                    await RefusesSelection(selection);
+                }
+                finally { await File.WriteAllTextAsync(serverIdPath, savedId); }
                 if (desktopCanvas is not null)
                 {
                     var origin = new Uri($"https://localhost:{port}");
@@ -488,7 +520,17 @@ public sealed class OwnerUpdateProcessTests(Xunit.Abstractions.ITestOutputHelper
                 }
                 (await Cli(null, "server", "stop", "-o", "json")).Code.ShouldBe(0);
                 await owner!.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
+                await RefusesSelection(selection);
+                owner.HasExited.ShouldBeTrue();
                 return;
+
+                async Task RefusesSelection(string selector)
+                {
+                    var refusal = await Selected(selector);
+                    refusal.Code.ShouldNotBe(0);
+                    refusal.Output.ShouldBeEmpty();
+                    refusal.Error.ShouldNotBeNullOrWhiteSpace();
+                }
             }
             if (late is not null)
             {

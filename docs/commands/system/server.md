@@ -19,6 +19,7 @@ twig server start [-o human|json|minimal]
 twig server status [-o human|json|minimal]
 twig server stop [-o human|json|minimal]
 twig server endpoint [-o human|json|minimal]
+twig server endpoint --selection <selectionId> -o json
 twig server --help
 ```
 
@@ -99,6 +100,15 @@ it must not change unnoticed. Keep trusted/pinned TLS, Windows owner verificatio
 The `X-Twig-Server-Instance` response header is a separate **per-process** GUID,
 not the durable `serverId`; the launcher uses it to address graceful stop to one
 process. CLI bootstrap is not domain authority or proof of a write's outcome.
+
+For the isolated native desktop candidate, `twig server endpoint --selection
+<selectionId> -o json` requires the existing fixture admission and a selection
+ID previously returned by Twig. It never consults the installed selection or
+starts a server. It verifies the running owner over trusted, pinned HTTPS and
+adds `executionSession` (`local-execution-v2/<boot UUID>`) to the endpoint
+record. A stopped owner, wrong selection or changed identity produces no
+endpoint. This is read-only discovery, not permission to read a Bench or a way
+to enable the installed candidate.
 
 Twig Server is distributed separately from the CLI under `server-v*` release
 tags. See the [installation guide](../../server.md#install-the-release-package)

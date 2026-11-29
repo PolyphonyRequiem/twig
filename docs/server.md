@@ -63,6 +63,7 @@ All paths start at `/api/v1/bench-definitions/{authority}`:
 | `GET /{id}` | Read the authorized definition, including its opaque `revision`. |
 | `PUT /{id}` | Replace `name` and `rules` with the exact previously read `revision`. Owner and grants are unchanged. |
 | `POST /{id}/copy` | Copy the readable source at the supplied `revision` under `name`. It has a new ID, belongs to the caller, and starts private. |
+| `POST /{id}/release-check` | With the same bearer actor and the single `Twig-Definition-Witness` header returned by `GET`, compare the exact captured definition; send no body. A match returns `204` with no content. |
 
 Each rule specifies `effect` (`include` or `exclude`), `provider`, canonical
 `resourceScope`, `kind`, and a `target` when required. For ADO the scope is the
@@ -77,6 +78,14 @@ Missing or inaccessible keys return `404` and stale revisions return `409`.
 An unavailable store returns `503` without queuing an edit; an unreachable
 listener is a transport failure, not a local fallback. When a reply is lost,
 read the definition again before deciding whether to send another write.
+
+The witness binds the actor, issuing authority, Bench ID, revision and running
+issuer instance. It grants no access. The release check authenticates again
+and rechecks the definition ACL and revision in one bounded read snapshot.
+Wrong actor or instance and revision changes do not match; missing or withdrawn
+access returns no definition, and storage failure or a timeout is not a match.
+The check confirms only that issuer snapshot, not membership or provider access.
+No remote consumer publishes current membership from this acknowledgement alone.
 
 ### Typed Bench membership
 

@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Data.Sqlite;
 using Twig.Core;
 
@@ -14,6 +15,7 @@ namespace Twig.Server.Definitions;
 internal static class BenchDefinitionHost
 {
     private const string Collection = "/api/v1/bench-definitions";
+    private const string WitnessHeader = "Twig-Definition-Witness";
     internal static BenchDefinitionJson Json { get; } = new(new(JsonSerializerDefaults.Web)
     {
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
@@ -27,6 +29,7 @@ internal static class BenchDefinitionHost
     {
         var credentials = ParseActors(actors);
         var admittedActors = credentials.Select(credential => credential.Actor).ToHashSet();
+        var incarnationKey = RandomNumberGenerator.GetBytes(32);
         var store = new BenchDefinitionStore(database, authority);
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [] });
         builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
@@ -86,8 +89,26 @@ internal static class BenchDefinitionHost
             return Created(context, store.Create(actor, content, grants));
         });
         group.MapGet("/{issuer:guid}/{id:guid}", (HttpContext context, Guid issuer, Guid id) =>
-            issuer == store.Authority && store.Read(Actor(context), id) is { } definition
-                ? Definition(definition) : NotFound());
+        {
+            var actor = Actor(context);
+            if (issuer != store.Authority || store.Read(actor, id) is not { } definition) return NotFound();
+            context.Response.Headers[WitnessHeader] = Convert.ToHexStringLower(Witness(actor, issuer, id, definition.Revision));
+            return Definition(definition);
+        });
+        group.MapPost("/{issuer:guid}/{id:guid}/release-check", (HttpContext context, Guid issuer, Guid id) =>
+        {
+            if (context.Features.Get<IHttpRequestBodyDetectionFeature>() is { CanHaveBody: true }
+                || !context.Request.Headers.TryGetValue(WitnessHeader, out var supplied)
+                || supplied.Count != 1 || supplied[0] is not { } token || !IsHex(token, 64))
+                return Problem(400, "InvalidInput", "Supply exactly one definition witness and no body.");
+            var actor = Actor(context);
+            context.RequestAborted.ThrowIfCancellationRequested();
+            if (issuer != store.Authority || store.ReadReleaseRevision(actor, id) is not { } revision) return NotFound();
+            context.RequestAborted.ThrowIfCancellationRequested();
+            return CryptographicOperations.FixedTimeEquals(Convert.FromHexString(token), Witness(actor, issuer, id, revision))
+                ? (IResult)TypedResults.NoContent()
+                : Problem(409, "DefinitionChanged", "The captured definition could not be confirmed.");
+        });
         group.MapPut("/{issuer:guid}/{id:guid}", async (HttpContext context, Guid issuer, Guid id) =>
         {
             if (issuer != store.Authority) return NotFound();
@@ -111,6 +132,12 @@ internal static class BenchDefinitionHost
             return result.IsSuccess ? Created(context, result.Value) : Refusal(result.Error);
         });
         return app;
+
+        byte[] Witness(Guid actor, Guid issuer, Guid id, string revision)
+        {
+            if (!IsHex(revision, 32)) throw new InvalidDataException("A Bench revision did not match its store contract.");
+            return HMACSHA256.HashData(incarnationKey, Encoding.ASCII.GetBytes($"{actor:N}:{issuer:N}:{id:N}:{revision}"));
+        }
     }
 
     private static async Task<T> ReadBody<T>(HttpContext context, JsonTypeInfo<T> type)

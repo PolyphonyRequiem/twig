@@ -5,6 +5,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.Data.Sqlite;
 using Twig.Server.Definitions;
 using Xunit;
 
@@ -12,6 +13,161 @@ namespace Twig.Server.Tests;
 
 public sealed class BenchDefinitionHttpTests
 {
+    [Fact]
+    public async Task ExactDefinitionReleaseCheckReturnsOnlyAnAcknowledgement()
+    {
+        using var root = new TestDirectory();
+        var authority = Guid.NewGuid();
+        await using var app = await Start(root, authority);
+        using var owner = Client(root, app, OwnerToken);
+        using var created = await Send(owner, HttpMethod.Post, AuthorityPath(authority), """{"name":"Private Bench","rules":[]}""");
+        var (path, _) = await Identity(created);
+
+        using var read = await owner.GetAsync(path);
+        using var checkedRelease = await CheckRelease(owner, path, ReleaseWitness(read));
+
+        Assert.Equal(HttpStatusCode.NoContent, checkedRelease.StatusCode);
+        Assert.Empty(await checkedRelease.Content.ReadAsStringAsync());
+        Assert.True(checkedRelease.Headers.CacheControl?.NoStore);
+
+        using var malformed = await CheckRelease(owner, path, "*");
+        await AssertReleaseRefused(malformed, HttpStatusCode.BadRequest);
+    }
+
+    [Fact]
+    public async Task ReleaseCheckRequiresTheSameActorAndCurrentAcl()
+    {
+        using var root = new TestDirectory();
+        var authority = Guid.NewGuid();
+        await using var app = await Start(root, authority);
+        using var owner = Client(root, app, OwnerToken);
+        using var viewer = Client(root, app, ViewerToken);
+        using var other = Client(root, app, OtherToken);
+        using var anonymous = Client(root, app);
+        using var created = await Send(owner, HttpMethod.Post, AuthorityPath(authority), $$"""
+            {"name":"Private Bench","rules":[],"grants":[{"actor":"{{ViewerId:D}}","access":"read"},{"actor":"{{OtherId:D}}","access":"read"}]}
+            """);
+        var (path, _) = await Identity(created);
+        using var viewed = await viewer.GetAsync(path);
+        var witness = ReleaseWitness(viewed);
+        using var wrongActor = await CheckRelease(other, path, witness);
+        await AssertReleaseRefused(wrongActor, HttpStatusCode.Conflict);
+        using var unauthenticated = await CheckRelease(anonymous, path, witness);
+        await AssertReleaseRefused(unauthenticated, HttpStatusCode.Unauthorized);
+
+        using (var db = new SqliteConnection(new SqliteConnectionStringBuilder
+        { DataSource = DatabasePath(root, authority), Pooling = false }.ToString()))
+        {
+            db.Open();
+            using var revoke = db.CreateCommand();
+            revoke.CommandText = "DELETE FROM grants WHERE definition=$id AND actor=$actor;";
+            revoke.Parameters.AddWithValue("$id", path[(path.LastIndexOf('/') + 1)..]);
+            revoke.Parameters.AddWithValue("$actor", ViewerId.ToString("D"));
+            Assert.Equal(1, revoke.ExecuteNonQuery());
+        }
+        using var withdrawn = await CheckRelease(viewer, path, witness);
+        await AssertReleaseRefused(withdrawn, HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task ReleaseCheckRejectsAStaleRevisionEvenIfTheDefinitionContentIsRestored()
+    {
+        using var root = new TestDirectory();
+        var authority = Guid.NewGuid();
+        await using var app = await Start(root, authority);
+        using var owner = Client(root, app, OwnerToken);
+        using var created = await Send(owner, HttpMethod.Post, AuthorityPath(authority), """{"name":"Private Bench","rules":[]}""");
+        var (path, revision) = await Identity(created);
+        using var read = await owner.GetAsync(path);
+        var witness = ReleaseWitness(read);
+        using var edit = await Send(owner, HttpMethod.Put, path, $$"""{"revision":"{{revision}}","name":"Edited","rules":[]}""");
+        var (_, editedRevision) = await Identity(edit);
+        using var restore = await Send(owner, HttpMethod.Put, path, $$"""{"revision":"{{editedRevision}}","name":"Private Bench","rules":[]}""");
+        var (_, restoredRevision) = await Identity(restore);
+        Assert.NotEqual(revision, restoredRevision);
+
+        using var stale = await CheckRelease(owner, path, witness);
+        await AssertReleaseRefused(stale, HttpStatusCode.Conflict);
+        using var another = await Send(owner, HttpMethod.Post, AuthorityPath(authority), """{"name":"Private Bench","rules":[]}""");
+        var (anotherPath, _) = await Identity(another);
+        using var wrongKey = await CheckRelease(owner, anotherPath, witness);
+        await AssertReleaseRefused(wrongKey, HttpStatusCode.Conflict);
+    }
+
+    [Fact]
+    public async Task ReleaseCheckRefusesOldEvidenceAfterRestartAndRefusesUnavailableStorage()
+    {
+        using var root = new TestDirectory();
+        var authority = Guid.NewGuid();
+        await using var app = await Start(root, authority);
+        using var owner = Client(root, app, OwnerToken);
+        using var created = await Send(owner, HttpMethod.Post, AuthorityPath(authority), """{"name":"Private Bench","rules":[]}""");
+        var (path, revision) = await Identity(created);
+        using var read = await owner.GetAsync(path);
+        var witness = ReleaseWitness(read);
+        var database = DatabasePath(root, authority);
+        File.Move(database, database + ".held");
+        try
+        {
+            using var unavailable = await CheckRelease(owner, path, witness);
+            await AssertReleaseRefused(unavailable, HttpStatusCode.ServiceUnavailable);
+            Assert.False(File.Exists(database));
+        }
+        finally
+        {
+            File.Move(database + ".held", database);
+        }
+
+        await app.StopAsync();
+        await Assert.ThrowsAsync<HttpRequestException>(() => CheckRelease(owner, path, witness));
+        await using var restarted = await Start(root, authority);
+        using var reconnected = Client(root, restarted, OwnerToken);
+        using var unchanged = await reconnected.GetAsync(path);
+        Assert.Equal((path, revision), await Identity(unchanged));
+        using var stale = await CheckRelease(reconnected, path, witness);
+        await AssertReleaseRefused(stale, HttpStatusCode.Conflict);
+        using var fresh = await CheckRelease(reconnected, path, ReleaseWitness(unchanged));
+        Assert.Equal(HttpStatusCode.NoContent, fresh.StatusCode);
+
+        await restarted.StopAsync();
+        await using var withoutActor = await Start(root, authority, includeOwner: false);
+        using var revoked = Client(root, withoutActor, OwnerToken);
+        using var denied = await CheckRelease(revoked, path, ReleaseWitness(unchanged));
+        await AssertReleaseRefused(denied, HttpStatusCode.Unauthorized);
+    }
+
+    [Fact]
+    public async Task ReleaseCheckRefusesWhenIssuerStorageCannotBeReadWithinItsBudget()
+    {
+        using var root = new TestDirectory();
+        var authority = Guid.NewGuid();
+        await using var app = await Start(root, authority);
+        using var owner = Client(root, app, OwnerToken);
+        owner.Timeout = TimeSpan.FromSeconds(10);
+        using var created = await Send(owner, HttpMethod.Post, AuthorityPath(authority), """{"name":"Private Bench","rules":[]}""");
+        var (path, _) = await Identity(created);
+        using var read = await owner.GetAsync(path);
+        var witness = ReleaseWitness(read);
+
+        using (var db = new SqliteConnection(new SqliteConnectionStringBuilder
+        { DataSource = DatabasePath(root, authority), Pooling = false }.ToString()))
+        {
+            db.Open();
+            using var block = db.CreateCommand();
+            block.CommandText = "PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;";
+            block.ExecuteNonQuery();
+            block.CommandText = "SELECT count(*) FROM definitions;";
+            Assert.Equal(1L, block.ExecuteScalar());
+            using var refused = await CheckRelease(owner, path, witness);
+            await AssertReleaseRefused(refused, HttpStatusCode.ServiceUnavailable);
+            block.CommandText = "ROLLBACK;";
+            block.ExecuteNonQuery();
+        }
+
+        using var accessible = await CheckRelease(owner, path, witness);
+        Assert.Equal(HttpStatusCode.NoContent, accessible.StatusCode);
+    }
+
     [Fact]
     public async Task KnowingAKeyDoesNotGrantAccessToAPrivateDefinition()
     {
@@ -177,6 +333,25 @@ public sealed class BenchDefinitionHttpTests
     }
 
     private const string Collection = "/api/v1/bench-definitions";
+    private const string WitnessHeader = "Twig-Definition-Witness";
+    private static string ReleaseWitness(HttpResponseMessage response) =>
+        Assert.Single(response.Headers.GetValues(WitnessHeader));
+
+    private static async Task<HttpResponseMessage> CheckRelease(HttpClient client, string path, string witness)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, path + "/release-check");
+        request.Headers.Add(WitnessHeader, witness);
+        return await client.SendAsync(request);
+    }
+
+    private static async Task AssertReleaseRefused(HttpResponseMessage response, HttpStatusCode status)
+    {
+        Assert.Equal(status, response.StatusCode);
+        Assert.False(response.Headers.Contains(WitnessHeader));
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(new[] { "code", "message" }, json.RootElement.EnumerateObject().Select(property => property.Name));
+        Assert.DoesNotContain("Private Bench", json.RootElement.GetRawText());
+    }
     private static string AuthorityPath(Guid authority) => $"{Collection}/{authority:D}";
     private static readonly string OwnerToken = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
     private static readonly string OtherToken = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
@@ -185,11 +360,14 @@ public sealed class BenchDefinitionHttpTests
     private static readonly Guid OtherId = Guid.NewGuid();
     private static readonly Guid ViewerId = Guid.NewGuid();
 
-    private static async Task<WebApplication> Start(TestDirectory root, Guid authority)
+    private static string DatabasePath(TestDirectory root, Guid authority) => Path.Combine(root.Path, $"{authority:D}.db");
+
+    private static async Task<WebApplication> Start(TestDirectory root, Guid authority, bool includeOwner = true)
     {
         var app = BenchDefinitionHost.Build(new(IPAddress.Loopback, 0), root.Certificate, authority,
-            Path.Combine(root.Path, $"{authority:D}.db"),
-            [new(OwnerId, Digest(OwnerToken)), new(OtherId, Digest(OtherToken)), new(ViewerId, Digest(ViewerToken))]);
+            DatabasePath(root, authority), includeOwner
+                ? [new(OwnerId, Digest(OwnerToken)), new(OtherId, Digest(OtherToken)), new(ViewerId, Digest(ViewerToken))]
+                : [new(OtherId, Digest(OtherToken)), new(ViewerId, Digest(ViewerToken))]);
         await app.StartAsync();
         return app;
     }

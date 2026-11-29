@@ -82,7 +82,19 @@ internal sealed class NativeBenchConsumer : IDisposable
         }
     }
 
-    private bool Active => Volatile.Read(ref disposed) == 0 && !stopping.IsCancellationRequested;
+    internal async Task<BenchMembership> ResolveAsync(ClaimsPrincipal authenticatedRequester,
+        BenchIssuerRequestCredential requestCredential, BenchKey key, CancellationToken ct)
+    {
+        var result = await CaptureAsync(authenticatedRequester, requestCredential, key, [], ct);
+        ct.ThrowIfCancellationRequested();
+        if (!MayPublish(requestCredential.ExpiresAt)) return new BenchMembership.Refused(BenchFailure.Denied);
+        return result.IsSuccess
+            ? new BenchMembership.Current(result.Value.DefinitionRevision, result.Value.CandidateKeys)
+            : new BenchMembership.Refused(BenchResolver.Failure(result.Error));
+    }
+
+    internal bool MayPublish(DateTimeOffset expiresAt) => Active && DateTimeOffset.UtcNow < expiresAt;
+    private bool Active => Volatile.Read(ref disposed) == 0 && !stopping.IsCancellationRequested && route.Active;
     private static Result<OwnedNativeMembershipCapture> Denied() =>
         Result<OwnedNativeMembershipCapture>.Fail(ErrorCode.PolicyViolation, "The requester is not admitted on this native consumer.");
 

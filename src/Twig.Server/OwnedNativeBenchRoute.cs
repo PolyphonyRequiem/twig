@@ -130,7 +130,7 @@ internal sealed class OwnedNativeBenchRoute : IDisposable
         }
     }
 
-    private bool Active => Volatile.Read(ref revoked) == 0 && !stopping.IsCancellationRequested;
+    internal bool Active => Volatile.Read(ref revoked) == 0 && !stopping.IsCancellationRequested;
 
     private static Result<T> Refused<T>() => Result<T>.Fail(ErrorCode.PolicyViolation, "The owned native route is not admitted.");
 

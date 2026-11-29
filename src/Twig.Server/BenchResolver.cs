@@ -334,7 +334,7 @@ internal sealed class BenchResolver(IBenchDefinitionSource definitions, IBenchMe
     private static bool Matches(BenchKnownDefinition observation, Guid actor, BenchKey key) =>
         observation.Actor == actor && observation.ObservedAt != default && Matches(observation.Definition, key);
 
-    private static BenchFailure Failure(Error error) => error.Code switch
+    internal static BenchFailure Failure(Error error) => error.Code switch
     {
         ErrorCode.InvalidInput => BenchFailure.InvalidRequest,
         ErrorCode.NotFound => BenchFailure.NotFound,

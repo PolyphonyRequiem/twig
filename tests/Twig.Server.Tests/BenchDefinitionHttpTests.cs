@@ -104,6 +104,8 @@ public sealed class BenchDefinitionHttpTests
     [InlineData("shutdown")]
     [InlineData("not-configured")]
     [InlineData("anonymous-client")]
+    [InlineData("expired")]
+    [InlineData("state-drift")]
     public async Task OwnerPipeCarriesRequestScopedIssuerProofToTheNativeConsumer(string scenario)
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -120,6 +122,15 @@ public sealed class BenchDefinitionHttpTests
             if (context.Request.Path.Value?.EndsWith("/release-check", StringComparison.Ordinal) == true)
             {
                 Interlocked.Increment(ref compares);
+                if (scenario == "state-drift")
+                {
+                    using var db = new SqliteConnection(new SqliteConnectionStringBuilder
+                    { DataSource = native.DatabasePath, Pooling = false }.ToString());
+                    db.Open();
+                    using var mutation = db.CreateCommand();
+                    mutation.CommandText = "INSERT INTO native_items(revision,title,description,state) VALUES ('r1','late','','Open');";
+                    Assert.Equal(1, mutation.ExecuteNonQuery());
+                }
                 if (scenario == "shutdown")
                 {
                     paused.TrySetResult();
@@ -156,7 +167,7 @@ public sealed class BenchDefinitionHttpTests
         var key = Key(authority, path);
         var request = new NativeBenchReadRequest(1, scenario == "wrong-issuer" ? Guid.NewGuid() : authority, key.Id,
             scenario == "wrong-actor" ? OtherId : OwnerId, scenario == "wrong-origin" ? "https://127.0.0.1:1/" : origin.AbsoluteUri, OwnerToken,
-            DateTimeOffset.UtcNow.AddMinutes(2));
+            scenario == "expired" ? DateTimeOffset.UtcNow.AddSeconds(-1) : DateTimeOffset.UtcNow.AddMinutes(2));
         var payload = JsonSerializer.Serialize(request, NativeBenchReadJson.Default.NativeBenchReadRequest);
         if (scenario == "malformed") payload = payload.Replace("\"version\":1", "\"version\":1,\"version\":1", StringComparison.Ordinal);
         await CommandProtocol.WriteAsync(pipe, FrameKind.NativeBenchRead, payload, deadline.Token);
@@ -180,7 +191,7 @@ public sealed class BenchDefinitionHttpTests
         var reply = NativeBenchReadWire.DecodeReply(response);
         if (scenario == "matching")
         {
-            Assert.Equal("captured", reply.Outcome);
+            Assert.Equal("current", reply.Outcome);
             Assert.Equal(revision, reply.Capture?.Revision);
             Assert.Empty(reply.Capture!.Items);
         }
@@ -190,12 +201,13 @@ public sealed class BenchDefinitionHttpTests
             {
                 "wrong-issuer" or "malformed" => "invalid-request",
                 "cross-scope" => "unavailable",
+                "state-drift" => "changed",
                 _ => "denied"
             }, reply.Outcome);
             Assert.Null(reply.Capture);
         }
-        Assert.Equal(scenario is "matching" or "cross-scope" ? 1 : 0, Volatile.Read(ref gets));
-        Assert.Equal(scenario == "matching" ? 1 : 0, Volatile.Read(ref compares));
+        Assert.Equal(scenario is "matching" or "cross-scope" or "state-drift" ? 1 : 0, Volatile.Read(ref gets));
+        Assert.Equal(scenario is "matching" or "state-drift" ? 1 : 0, Volatile.Read(ref compares));
     }
 
     [Fact]

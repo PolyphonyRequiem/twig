@@ -49,7 +49,7 @@ internal static class NativeBenchReadWire
         var reply = JsonSerializer.Deserialize(json, NativeBenchReadJson.Default.NativeBenchReadReply);
         if (reply is not { Version: Version } || !(reply.Outcome switch
             {
-                "captured" => reply.Capture is { } capture && capture.Authority != Guid.Empty && capture.Bench != Guid.Empty
+                "current" => reply.Capture is { } capture && capture.Authority != Guid.Empty && capture.Bench != Guid.Empty
                     && IsLowerHex(capture.Revision, 32) && ValidScope(capture.ResourceScope)
                     && capture.Items is { Length: <= MaximumItems }
                     && capture.Items.All(ValidId) && capture.Items.SequenceEqual(capture.Items.Distinct().Order(StringComparer.Ordinal)),

@@ -146,7 +146,7 @@ public sealed partial class OwnerUpdateProcessTests
                 captured.Capture.ShouldBeNull();
                 return;
             }
-            captured.Outcome.ShouldBe("captured");
+            captured.Outcome.ShouldBe("current");
             captured.Capture.ShouldNotBeNull().ResourceScope.ShouldBe(scope);
             captured.Capture.Items.ShouldBe(["1"]);
             var refusal = await ServerCommandClient.ReadNativeBenchAsync(Request(denied), deadline.Token);
@@ -155,6 +155,13 @@ public sealed partial class OwnerUpdateProcessTests
             var crossScope = await ServerCommandClient.ReadNativeBenchAsync(Request(outside), deadline.Token);
             crossScope.Outcome.ShouldBe("unavailable");
             crossScope.Capture.ShouldBeNull();
+            var expired = await ServerCommandClient.ReadNativeBenchAsync(Request(allowed, DateTimeOffset.UtcNow.AddSeconds(-1)), deadline.Token);
+            expired.Outcome.ShouldBe("denied");
+            expired.Capture.ShouldBeNull();
+            await StopAsync(process);
+            var unavailable = await ServerCommandClient.ReadNativeBenchAsync(Request(allowed), deadline.Token);
+            unavailable.Outcome.ShouldBe("unavailable");
+            unavailable.Capture.ShouldBeNull();
         });
 
         internal async Task CheckStoppedAsync(string id, string root, string home, string output, string errors)
@@ -183,8 +190,8 @@ public sealed partial class OwnerUpdateProcessTests
             start.Environment.Values.Any(value => value?.Contains(token, StringComparison.Ordinal) == true).ShouldBeFalse();
         }
 
-        private NativeBenchReadRequest Request(Guid bench) => new(1, authority, bench, actor, origin.AbsoluteUri,
-            token, DateTimeOffset.UtcNow.AddMinutes(2));
+        private NativeBenchReadRequest Request(Guid bench, DateTimeOffset? expiresAt = null) => new(1, authority, bench, actor, origin.AbsoluteUri,
+            token, expiresAt ?? DateTimeOffset.UtcNow.AddMinutes(2));
 
         private static async Task WithSelectedOwnerAsync(string id, string root, string home, Func<Task> run)
         {

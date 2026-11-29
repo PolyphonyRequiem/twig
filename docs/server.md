@@ -85,7 +85,7 @@ and rechecks the definition ACL and revision in one bounded read snapshot.
 Wrong actor or instance and revision changes do not match; missing or withdrawn
 access returns no definition, and storage failure or a timeout is not a match.
 The check confirms only that issuer snapshot, not membership or provider access.
-No remote consumer publishes current membership from this acknowledgement alone.
+The native fixture consumer also requires independent native-route and store evidence.
 
 The typed issuer adapter binds one configured HTTPS origin to one authority
 UUID. It sends a caller-supplied bearer only for the request, and only if its
@@ -105,9 +105,7 @@ candidate keys for `all` and `pin` rules on that exact native authority, using t
 shared Bench evaluator to apply definition and workspace exclusions. No SQLite
 transaction spans the network call. Route revocation, shutdown, store replacement
 or unavailability, and committed changes refuse the capture without returning
-candidate keys. This checkpoint does not publish membership and is not wired to
-the native transport. It cannot track out-of-band filesystem or OS permission
-changes that leave no observable trace. The host-owned composition pins a
+candidate keys. The host-owned composition pins a
 Windows owner to an explicitly configured issuer actor, issuer origin and
 native connection for one host lifetime. An isolated native desktop fixture can
 opt in by placing a physical `native-bench-consumer.json` in its private owner
@@ -124,9 +122,16 @@ already-provisioned issuer bearer and its audience/deadline. The connection
 uses the owner-only pipe ACL and verifies the connected Windows identity; the
 client verifies the selected server process and boot before it sends the frame.
 The bearer is not a command argument, environment setting, persisted value,
-or HTTP/Canvas input at the consumer. The result is a scoped candidate capture,
-not `Current` membership. There is no CLI command or installed-owner default
-for this fixture capability.
+or HTTP/Canvas input at the consumer. The pipe can return `current` for an
+explicit Bench on this single native fixture route, with no implicit workspace
+view. Its release point is the issuer's authenticated ACL/revision snapshot:
+the same native handle and its version bracket that snapshot. The route and
+request deadline must still be valid before writing the reply. Supported issuer
+grants do not change in place and actor admission changes require restarting
+the issuer, which invalidates earlier witnesses. This is not a guarantee against
+changes after the release point or out-of-band filesystem or OS permission
+changes that leave no observable trace. Other providers, last-known evaluation,
+and installed-owner activation are not supported on this pipe.
 
 ### Typed Bench membership
 

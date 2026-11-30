@@ -748,6 +748,7 @@ public static partial class NativeBenchHost
         logger.LogWarning("Native connection observation refused ({Code}); no substitute identity or content was used.", error.Code);
         var unauthorized = error.Evidence.Contains("http:401");
         var forbidden = error.Evidence.Contains("http:403");
+        if (NativePanel.SourceRetryCode(error) is { } retry) throw SourceRetry(retry);
         var guidance = error.Code == ErrorCode.InvalidInput
             ? "Choose an existing connection, or provide its initialized workspace in Advanced."
             : unauthorized
@@ -786,6 +787,15 @@ public static partial class NativeBenchHost
             _ => "This request could not be completed. Your choices were kept; try again.",
         });
     }
+
+    private static T RequireSourceRead<T>(Result<T> result)
+    {
+        if (!result.IsSuccess && NativePanel.SourceRetryCode(result.Error) is { } retry) throw SourceRetry(retry);
+        return Require(result);
+    }
+
+    private static HttpFailure SourceRetry(string code)
+        => new(503, code, "This source could not finish loading. Retry the read; no replacement membership was confirmed.");
 
     private static NativePanelContext Context(ViewSession session) => session.NativeContext
         ?? throw new HttpFailure(409, "ContextRequired", "Choose an existing Twig context first.");

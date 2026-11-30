@@ -268,7 +268,7 @@ internal sealed class WorktreeLocalAttachmentStore : IDisposable
         CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        using var operation = Auth.ConnectionOperationGate.Acquire(Path.GetDirectoryName(_paths.TwigDir)!);
+        using var operation = Auth.ConnectionOperationGate.Acquire(Path.GetDirectoryName(_paths.TwigDir)!, exclusive: true);
         await _writeGate.WaitAsync(ct).ConfigureAwait(false);
         FileStream? lockHandle = null;
         try

@@ -32,6 +32,31 @@ public sealed class NativeSourceAdapterInvariantTests
         => cases.Single(test => test.Name == scenario).Run();
 
     [Fact]
+    public async Task CachedMembershipCanReadWhileProfileLookupIsInFlightAndDenialStillWins()
+    {
+        await using var fixture = await Fixture.Start();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        fixture.Gateway.ProfileLookup = async token =>
+        {
+            entered.SetResult();
+            await release.Task.WaitAsync(token);
+        };
+        var profiles = fixture.Adapter.ReadIdentityProfilesAsync(fixture.Source, ["actor"], budget.Token);
+        try
+        {
+            await entered.Task.WaitAsync(budget.Token);
+            Required(await fixture.Adapter.ReadAsync(fixture.Source, budget.Token));
+            fixture.Gateway.ContentReadError = new(ErrorCode.PolicyViolation, "Synthetic work-item denial");
+            Equal(ErrorCode.PolicyViolation, (await fixture.Adapter.ReadOnlineAsync(fixture.Source, budget.Token)).Error.Code);
+        }
+        finally { release.TrySetResult(); }
+        Equal(ErrorCode.PolicyViolation, (await profiles).Error.Code);
+        Equal(ErrorCode.PolicyViolation, (await fixture.Adapter.ReadAsync(fixture.Source, default)).Error.Code);
+    }
+
+    [Fact]
     public async Task TeamDiscoveryDoesNotClearKnownContentDenial()
     {
         await using var fixture = await Fixture.Start();
@@ -548,6 +573,13 @@ sealed class SyntheticGateway : INativeSourceGateway
     internal TimeSpan LocalDelay { get; set; }
     internal Action? BeforeLocalDelay { get; set; }
     internal Task? LocalReadBarrier { get; set; }
+    internal Func<CancellationToken, Task>? ProfileLookup { get; set; }
+    public async Task<Result<NativeSourceObservation>> ReadIdentityProfilesAsync(string root, NativeSourceStamp expected,
+        ImmutableArray<string> identities, CancellationToken ct)
+    {
+        if (ProfileLookup is { } lookup) await lookup(ct);
+        return Result<NativeSourceObservation>.Ok(Observation);
+    }
     internal Action? LocalReadCanceled { get; set; }
     internal bool OmitGitHubNumber { get; set; }
     internal bool MalformedGitHubNumber { get; set; }

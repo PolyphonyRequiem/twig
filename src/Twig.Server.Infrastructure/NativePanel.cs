@@ -97,6 +97,23 @@ public sealed class NativePanel(UserBenchStore definitions, INativeSourceGateway
         => repository is not null && repository.AttachedBenches.Contains(bench.Id)
             ? bench.Connections.Union(RepositorySources(repository)) : bench.Connections;
     public const int ViewSourceLimit = 64;
+
+    public static string? SourceRetryCode(Error error)
+    {
+        if (error.Code != ErrorCode.Unavailable || error.Evidence.Any(value => value is "http:401" or "http:403"))
+            return null;
+        if (error.Evidence.Any(value => value is
+            Twig.Infrastructure.Auth.ConnectionOperationGate.ActiveFailureCode or Twig.Infrastructure.Persistence.AttachmentStorageFailure.SystemStoreLocked))
+            return "SourceBusy";
+        if (error.Evidence.Contains(NativeSourceReader.ReadDeadlineEvidence)) return "SourceReadTimedOut";
+        return error.Evidence.Any(value => value is "provider-http-transport" or "http:429" or "http:500" or "http:502" or "http:503" or "http:504")
+            ? "ProviderTemporarilyUnavailable" : null;
+    }
+
+    public static Error SourceReadTimeout()
+        => new(ErrorCode.Unavailable, "The native source exceeded its read budget.")
+        { Evidence = [NativeSourceReader.ReadDeadlineEvidence] };
+
     public Task<Result<UserRepositoryBindings>> SaveRepositoryAsync(string root, long revision,
         IEnumerable<Connection> connections, Guid? defaultBench, CancellationToken ct,
         Guid[]? attachedBenches = null, Connection[]? excludedConnections = null,
@@ -106,7 +123,7 @@ public sealed class NativePanel(UserBenchStore definitions, INativeSourceGateway
             expectedBenchId, expectedBenchRevision, expectedWorkspace, operationId, operationDigest);
     public async Task<Result<ImmutableArray<NativePanelContext>>> ResolveConnectionsAsync(Guid benchId,
         IEnumerable<NativePanelContext> retained, CancellationToken ct, IReadOnlySet<Connection>? available = null,
-        bool cachedAdmissionOnly = false, UserRepositoryBindings? repository = null)
+        bool cachedAdmissionOnly = false, UserRepositoryBindings? repository = null, bool reportTransientFailure = false)
     {
         if (repository is not null) available = RepositorySources(repository).ToHashSet();
         var shared = await definitions.ReadAsync(ct).ConfigureAwait(false);
@@ -122,9 +139,9 @@ public sealed class NativePanel(UserBenchStore definitions, INativeSourceGateway
         var dependencies = Dependencies(bench, repository).Take(ViewSourceLimit);
         var resolved = await Task.WhenAll(dependencies.Select(async connection =>
         {
-            if (available is not null && !available.Contains(connection)) return null;
+            if (available is not null && !available.Contains(connection)) return (Result<NativePanelContext>?)null;
             var admitted = previous.Where(value => value.Stamp.Connection == connection).ToArray();
-            if (admitted.Length == 1) return admitted[0];
+            if (admitted.Length == 1) return Result<NativePanelContext>.Ok(admitted[0]);
             var registered = registry.Value.Where(value => value.Connection == connection).ToArray();
             // Several workspace mirrors do not establish which one owns unpublished local drafts.
             if (registered.Length != 1) return null;
@@ -133,13 +150,11 @@ public sealed class NativePanel(UserBenchStore definitions, INativeSourceGateway
             budget.CancelAfter(TimeSpan.FromSeconds(5));
             try
             {
-                var opened = await OpenAsync(registered[0].Root, budget.Token, cachedAdmissionOnly: cachedAdmissionOnly).ConfigureAwait(false);
-                if (opened.IsSuccess && opened.Value.Stamp.Connection == connection
-                    && opened.Value.Stamp.StoreInstance == registered[0].StoreInstance)
-                    return opened.Value;
-                return null;
+                return await OpenAsync(registered[0].Root, budget.Token, cachedAdmissionOnly: cachedAdmissionOnly,
+                    expectedWorkspace: registered[0]).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return null; }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            { return Result<NativePanelContext>.Fail(SourceReadTimeout()); }
             finally { concurrency.Release(); }
         })).ConfigureAwait(false);
         var current = await definitions.ReadAsync(ct).ConfigureAwait(false);
@@ -147,11 +162,16 @@ public sealed class NativePanel(UserBenchStore definitions, INativeSourceGateway
         if (current.Value.InstanceId != shared.Value.InstanceId
             || current.Value.Benches.SingleOrDefault(value => value.Id == benchId)?.Revision != bench.Revision)
             return Result<ImmutableArray<NativePanelContext>>.Fail(ErrorCode.Conflict, "The Bench changed during connection resolution. Read the current definition.");
+        if (reportTransientFailure)
+            foreach (var attempt in resolved)
+                if (attempt is { IsSuccess: false } failed && SourceRetryCode(failed.Error) is not null)
+                    return Result<ImmutableArray<NativePanelContext>>.Fail(failed.Error);
         // A reference keeps an already admitted origin in scope; it cannot open a new root.
         var origins = references.Value.Select(r => (r.Connection, r.StoreInstance)).ToHashSet();
         var retainedOrigins = previous.Where(context => (available is null || available.Contains(context.Stamp.Connection))
             && origins.Contains((context.Stamp.Connection, context.Stamp.StoreInstance)));
-        return Result<ImmutableArray<NativePanelContext>>.Ok(resolved.OfType<NativePanelContext>()
+        return Result<ImmutableArray<NativePanelContext>>.Ok(resolved.OfType<Result<NativePanelContext>>().Where(value => value.IsSuccess)
+            .Select(value => value.Value)
             .Union(retainedOrigins).Take(ViewSourceLimit).ToImmutableArray());
     }
     public Task<Result<NativePlanStatus>> ReadPlanAsync(Guid benchId, CancellationToken ct) => definitions.ReadPlanStatusAsync(benchId, ct);
@@ -450,7 +470,7 @@ public sealed class NativePanel(UserBenchStore definitions, INativeSourceGateway
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
-                return Failed(new(ErrorCode.Unavailable, "This connection exceeded its independent read budget; membership is unknown. Other connections were read separately."));
+                return Failed(SourceReadTimeout());
             }
             finally { concurrency.Release(); }
         }

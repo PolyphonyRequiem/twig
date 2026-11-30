@@ -113,7 +113,7 @@ public static partial class NativeBenchHost
             throw new HttpFailure(409, "StoreReplaced", "The native Bench store changed during workspace loading.");
         var selectionExists = state.CurrentBenchId is { } selected && shared.Benches.Any(value => value.Id == selected)
             && (session.RepositoryBindings is not { } bound || bound.AttachedBenches.Contains(selected));
-        if (selectionExists) await ResolveBenchConnections(panel, session, ct, cachedAdmissionOnly: true);
+        if (selectionExists) await ResolveBenchConnections(panel, session, ct, cachedAdmissionOnly: true, reportTransientFailure: recurring);
         NativePanelContext? anchor;
         NativePanelContext? population;
         NativePanelContext[] chosen;
@@ -154,13 +154,17 @@ public static partial class NativeBenchHost
         {
             captured = Require(await panel.ReadViewAsync(bench, anchor, chosen, ct, observations,
                 repository: repository, includeSeedReferences: true));
+            if (recurring)
+                foreach (var source in captured.View.Sources)
+                    if (source.Error is { } error && NativePanel.SourceRetryCode(error) is { } retry)
+                        throw SourceRetry(retry);
             var mapped = ViewMapping.ViewLabeled(captured.View, captured.Labels);
             if (mapped.CatalogId != shared.InstanceId || mapped.CatalogRevision != shared.Revision)
                 throw new HttpFailure(409, "BenchViewChanged", "The shared Benches changed during workspace loading.");
             view = ComposeBenchView(mapped, captured, session, presentSource);
         }
         if (captured is not null)
-            _ = Require(await panel.CheckWorkspaceAsync(captured, ct, recheckLocalSnapshot: recurring));
+            _ = RequireSourceRead(await panel.CheckWorkspaceAsync(captured, ct, recheckLocalSnapshot: recurring));
         if (!registry.SequenceEqual(Require(await panel.WorkspacesAsync(ct))))
             throw new HttpFailure(409, "WorkspaceChanged", "The registered connections changed during workspace loading.");
         if (repositoryRoot is not null && Require(await panel.ReadRepositoryAsync(repositoryRoot, ct)) is { } currentRepository
@@ -252,14 +256,20 @@ public static partial class NativeBenchHost
                                 cachedAdmissionOnly: cachedAdmissionOnly || available is not null);
                             if (cachedAdmissionOnly && !result.IsSuccess && result.Error.Code == Twig.Core.ErrorCode.Conflict)
                                 throw new HttpFailure(409, "SourceChanged", "A retained source binding changed. Choose the exact intended connection explicitly.");
-                            if (!result.IsSuccess) state = new(reference.Root, "unavailable", result.Error.Code.ToString());
+                            if (!result.IsSuccess)
+                            {
+                                var retry = NativePanel.SourceRetryCode(result.Error);
+                                if (onlyIfNeeded && retry is not null) throw SourceRetry(retry);
+                                state = new(reference.Root, "unavailable", retry ?? result.Error.Code.ToString());
+                            }
                             else if (CatalogFingerprint.Binding(result.Value.Source.Binding) != reference.Binding)
                                 state = new(reference.Root, "changed", "SourceChanged");
                             else { context = result.Value; state = new(reference.Root, "restored", null); }
                         }
                         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                         {
-                            state = new(reference.Root, "unavailable", "Unavailable");
+                            if (onlyIfNeeded) throw SourceRetry("SourceReadTimedOut");
+                            state = new(reference.Root, "unavailable", "SourceReadTimedOut");
                         }
                     }
                     return (reference.Root, Context: context, Recovery: state, Observations: observations);
@@ -287,9 +297,17 @@ public static partial class NativeBenchHost
                         ? before.Choices.BenchId : null));
             var currentBench = selection.BenchId;
             var resolved = currentBench is { } selected && shared.Benches.Any(value => value.Id == selected)
-                ? Require(await panel.ResolveConnectionsAsync(selected, opened.Values, ct,
-                    cachedAdmissionOnly: cachedAdmissionOnly || repository is not null, repository: repository)).ToArray()
+                ? RequireSourceRead(await panel.ResolveConnectionsAsync(selected, opened.Values, ct,
+                    cachedAdmissionOnly: cachedAdmissionOnly || repository is not null, repository: repository,
+                    reportTransientFailure: onlyIfNeeded)).ToArray()
                 : [];
+            if (onlyIfNeeded)
+            {
+                var previous = initialDisplay.ToDictionary(pair => pair.Key, pair => pair.Value);
+                for (var i = 0; i < resolved.Length; i++)
+                    if (previous.TryGetValue(resolved[i].Stamp.Connection, out var existing) && existing == resolved[i])
+                        resolved[i] = existing;
+            }
             var instance = shared.InstanceId;
             if (instance != session.CatalogId)
                 throw new HttpFailure(409, "StoreReplaced", "The native Bench store changed during restoration. Connect explicitly.");
@@ -310,12 +328,19 @@ public static partial class NativeBenchHost
                         || initialDisplay.Any(pair => !session.DisplayContexts.TryGetValue(pair.Key, out var current)
                             || !ReferenceEquals(current, pair.Value)))
                         throw new HttpFailure(409, "ViewStateConflict", "A connection choice changed during restoration. Read the current view before restoring.");
-                    session.Editor.Invalidate();
-                    session.NativeContext = before.Choices.ViewingRoot is { } viewing
+                    var viewingContext = before.Choices.ViewingRoot is { } viewing
                         ? resolved.FirstOrDefault(value => ViewSession.PathComparer.Equals(value.Root, viewing))
                         : resolved.FirstOrDefault();
-                    session.PopulationContext = before.Choices.AddRoot is { } add
+                    var populationContext = before.Choices.AddRoot is { } add
                         ? resolved.FirstOrDefault(value => ViewSession.PathComparer.Equals(value.Root, add)) : null;
+                    if (!onlyIfNeeded || session.CurrentBenchId != currentBench
+                        || !ReferenceEquals(initialViewing, viewingContext) || !ReferenceEquals(initialPopulation, populationContext)
+                        || resolved.Length != initialDisplay.Length
+                        || resolved.Any(context => !session.DisplayContexts.TryGetValue(context.Stamp.Connection, out var current)
+                            || !ReferenceEquals(current, context)))
+                        session.Editor.Invalidate();
+                    session.NativeContext = viewingContext;
+                    session.PopulationContext = populationContext;
                     session.DisplayContexts.Clear();
                     foreach (var context in resolved)
                         session.DisplayContexts[context.Stamp.Connection] = context;
@@ -333,7 +358,7 @@ public static partial class NativeBenchHost
     }
 
     private static async Task ResolveBenchConnections(NativePanel panel, ViewSession session, CancellationToken ct,
-        bool cachedAdmissionOnly = false)
+        bool cachedAdmissionOnly = false, bool reportTransientFailure = false)
     {
         Guid? bench;
         long revision;
@@ -341,8 +366,9 @@ public static partial class NativeBenchHost
         lock (session) { bench = session.CurrentBenchId; revision = session.SelectionRevision; previous = session.DisplayContexts.Values.ToArray(); }
         if (bench is null) return;
         var repository = session.RepositoryBindings;
-        var resolved = Require(await panel.ResolveConnectionsAsync(bench.Value, previous, ct,
-            cachedAdmissionOnly: cachedAdmissionOnly || repository is not null, repository: repository));
+        var resolved = RequireSourceRead(await panel.ResolveConnectionsAsync(bench.Value, previous, ct,
+            cachedAdmissionOnly: cachedAdmissionOnly || repository is not null, repository: repository,
+            reportTransientFailure: reportTransientFailure));
         lock (session.Agent)
         lock (session)
         {

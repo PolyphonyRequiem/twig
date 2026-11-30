@@ -346,32 +346,53 @@ public sealed class NativeSourceAdapter(string directory, INativeSourceGateway g
         ImmutableArray<string> identities, CancellationToken ct)
     {
         var gate = gates.GetOrAdd(CatalogFingerprint.Binding(source.Binding), _ => new(1, 1));
-        await gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var cached = await Load(source.Binding, ct).ConfigureAwait(false);
-            if (!cached.IsSuccess) return Result<ImmutableArray<IdentityProfile>>.Fail(cached.Error);
-            RequireHistory(source.Binding);
-            var result = await NativeAsync(source.NativeLocator, token => gateway.ReadIdentityProfilesAsync(
-                source.NativeLocator, cached.Value.Stamp.ToNative(), identities, token), ct).ConfigureAwait(false);
+            var admitted = await ReadAdmittedStamp().ConfigureAwait(false);
+            if (!admitted.IsSuccess) return Result<ImmutableArray<IdentityProfile>>.Fail(admitted.Error);
+            // The profile read has its own checkout lease and exact stamp revalidation; it does not fill the cache.
+            var result = await gateway.ReadIdentityProfilesAsync(source.NativeLocator, admitted.Value, identities, ct)
+                .ConfigureAwait(false);
             if (!result.IsSuccess)
             {
-                if (result.Error.Code is ErrorCode.Conflict or ErrorCode.PolicyViolation
-                    || result.Error.Evidence.Contains("http:401"))
+                if (result.Error.Code == ErrorCode.Conflict || IsSourceDenial(result.Error))
                 {
-                    RecordSourceDenial(source.Binding);
+                    // Cancellation must not discard a refusal already received from the exact source.
+                    await gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+                    try { RecordSourceDenial(source.Binding); }
+                    finally { gate.Release(); }
                 }
                 return Result<ImmutableArray<IdentityProfile>>.Fail(result.Error);
             }
-            if (result.Value.Source != cached.Value.Stamp.ToNative())
-                return Result<ImmutableArray<IdentityProfile>>.Fail(ErrorCode.Conflict, "The native profile source changed.");
-            return Result<ImmutableArray<IdentityProfile>>.Ok(result.Value.IdentityProfiles);
+            await gate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                var current = await Load(source.Binding, ct).ConfigureAwait(false);
+                if (!current.IsSuccess) return Result<ImmutableArray<IdentityProfile>>.Fail(current.Error);
+                RequireHistory(source.Binding);
+                if (result.Value.Source != admitted.Value || current.Value.Stamp.ToNative() != admitted.Value)
+                    return Result<ImmutableArray<IdentityProfile>>.Fail(ErrorCode.Conflict, "The native profile source changed.");
+                return Result<ImmutableArray<IdentityProfile>>.Ok(result.Value.IdentityProfiles);
+            }
+            finally { gate.Release(); }
+
+            async Task<Result<NativeSourceStamp>> ReadAdmittedStamp()
+            {
+                await gate.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    var cached = await Load(source.Binding, ct).ConfigureAwait(false);
+                    if (!cached.IsSuccess) return Result<NativeSourceStamp>.Fail(cached.Error);
+                    RequireHistory(source.Binding);
+                    return Result<NativeSourceStamp>.Ok(cached.Value.Stamp.ToNative());
+                }
+                finally { gate.Release(); }
+            }
         }
         catch (HistoricalSourceDeniedException)
         { return Result<ImmutableArray<IdentityProfile>>.Fail(ErrorCode.PolicyViolation, "Recorded source denial prevents release of profiles."); }
         catch (Exception ex) when (StorageFailure(ex))
         { return Result<ImmutableArray<IdentityProfile>>.Fail(ErrorCode.StorageUnavailable, "Native profile admission evidence is unavailable."); }
-        finally { gate.Release(); }
     }
 
     internal async Task<Result<SourceObservation>> CheckInitialAsync(NativePanelContext context, SourceObservation observation, CancellationToken ct)

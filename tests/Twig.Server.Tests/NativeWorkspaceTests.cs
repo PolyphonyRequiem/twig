@@ -415,6 +415,45 @@ public sealed partial class NativeWorkspaceTests : IAsyncDisposable
         }
     }
 
+    [Theory]
+    [InlineData("binding-operation-active", "SourceBusy")]
+    [InlineData("provider-http-transport", "ProviderTemporarilyUnavailable")]
+    [InlineData("native-source-read-deadline", "SourceReadTimedOut")]
+    public async Task RepositoryWorkspaceDoesNotPublishEmptyMembershipAfterTransientReadFailure(string evidence, string code)
+    {
+        await Start();
+        var source = await Source("busy-source");
+        var connection = source.Stamp.Connection;
+        var key = ItemKey.Remote(connection.Provider, connection.ResourceScope, "42");
+        gateway.Snapshots[source.Root] = new(7, [new(key, "fixture.issue", FieldValues.Empty, new(key, "1"))]);
+        var bench = (await definitions.SaveAsync(new(Guid.NewGuid(), "Busy Bench",
+            [new(SelectorKind.Pin, key, connection: connection)]), 0)).Value;
+        var repository = Directory.CreateDirectory(Path.Combine(root, "busy-repo")).FullName;
+        using var git = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("git")
+        {
+            WorkingDirectory = repository, UseShellExecute = false, ArgumentList = { "init", "--quiet" },
+        })!;
+        await git.WaitForExitAsync();
+        git.ExitCode.ShouldBe(0);
+        (await definitions.SaveRepositoryAsync(repository, 0, [source.Stamp.Connection], bench.Id,
+            attachedBenches: [bench.Id])).IsSuccess.ShouldBeTrue();
+        var session = sessions.Content(owner.ViewId, owner.ContentCapability, true);
+        var state = sessions.ReadState(session);
+        sessions.SaveState(session, new(state.Revision, state.Choices with { RepositoryRoot = repository, BenchId = bench.Id }));
+        (await Workspace()).GetProperty("view").GetProperty("sources")[0].GetProperty("items").GetArrayLength().ShouldBe(1);
+        var context = session.NativeContext.ShouldNotBeNull();
+
+        gateway.ReadFailure = new(ErrorCode.Unavailable, "Fixture transient read failure.") { Evidence = [evidence] };
+        using var busy = await client.GetAsync(View + "workspace");
+        busy.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        (await busy.Content.ReadAsStringAsync()).ShouldContain(code);
+        session.NativeContext.ShouldBeSameAs(context);
+
+        gateway.ReadFailure = null;
+        (await Workspace()).GetProperty("view").GetProperty("sources")[0].GetProperty("items").GetArrayLength().ShouldBe(1);
+        session.NativeContext.ShouldBeSameAs(context);
+    }
+
     [Fact]
     public async Task RepositoryScopeWithholdsUnassignedSourceWithoutRetargetingSavedBench()
     {
@@ -603,11 +642,13 @@ public sealed partial class NativeWorkspaceTests : IAsyncDisposable
         internal System.Collections.Immutable.ImmutableArray<Selector> Exclusions { get; set; } = [];
         internal Func<Task>? NextRead;
         internal Action? AfterRead;
+        internal Error? ReadFailure;
         public async Task<Result<NativeSourceObservation>> ReadAsync(string root, NativeSourceStamp? expected, bool observeSchema, CancellationToken ct)
         {
             if (observeSchema) SchemaReads++;
             if (Interlocked.Exchange(ref NextRead, null) is { } next) await next();
             if (Denied.Contains(root)) return Result<NativeSourceObservation>.Fail(ErrorCode.PolicyViolation, "Fixture source denied.");
+            if (ReadFailure is { } failure) return Result<NativeSourceObservation>.Fail(failure);
             var snapshot = Snapshots[root];
             var exclusions = Exclusions;
             Interlocked.Exchange(ref AfterRead, null)?.Invoke();

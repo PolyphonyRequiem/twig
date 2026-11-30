@@ -32,6 +32,8 @@ public sealed record NativeSourceObservation(NativeSourceStamp Source, StoreSnap
 /// <summary>Request-scoped native reads and explicit local cache updates. No upstream mutations are exposed.</summary>
 public static class NativeSourceReader
 {
+    internal const string ReadDeadlineEvidence = "native-source-read-deadline";
+
     public static Task<Result<NativeSourceObservation>> ReadIdentityProfilesAsync(string workspaceRoot,
         NativeSourceStamp expectedSource, ImmutableArray<string> identities, CancellationToken ct = default)
         => expectedSource is null || identities.IsDefaultOrEmpty || identities.Length > 16
@@ -226,6 +228,7 @@ public static class NativeSourceReader
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
         var token = deadline.Token;
+        var waitingForCheckout = false;
         try
         {
             if (string.IsNullOrWhiteSpace(workspaceRoot) || !Path.IsPathFullyQualified(workspaceRoot)
@@ -236,18 +239,22 @@ public static class NativeSourceReader
                 return Result<NativeSourceObservation>.Fail(ErrorCode.StorageUnavailable,
                     "An existing explicitly initialized Core workspace is required; nothing was initialized.");
 
-            // Acquire in this async flow so nested operations inherit the lease. Wait only before any work starts.
+            // Cached captures and profile reads can coexist, but must still exclude checkout mutations.
+            var exclusive = observeSchema || refreshPlanning || discoverSources || browse is not null
+                || validateReadAccess || discoverTeams || !itemKeys.IsDefault || explicitItem is not null;
             IDisposable operation;
             while (true)
             {
                 token.ThrowIfCancellationRequested();
                 try
                 {
-                    operation = ConnectionOperationGate.Acquire(workspaceRoot, exclusive: true);
+                    operation = ConnectionOperationGate.Acquire(workspaceRoot, exclusive: exclusive);
+                    waitingForCheckout = false;
                     break;
                 }
                 catch (ConnectionBindingResolutionException error) when (error.FailureCode == ConnectionOperationGate.ActiveFailureCode)
                 {
+                    waitingForCheckout = true;
                     await Task.Delay(TimeSpan.FromMilliseconds(50), token).ConfigureAwait(false);
                 }
             }
@@ -437,7 +444,17 @@ public static class NativeSourceReader
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            return Result<NativeSourceObservation>.Fail(ErrorCode.Unavailable, "The native source read exceeded its request deadline.");
+            return Result<NativeSourceObservation>.Fail(new Error(ErrorCode.Unavailable, "The native source read exceeded its request deadline.")
+            {
+                Evidence = [waitingForCheckout ? ConnectionOperationGate.ActiveFailureCode : ReadDeadlineEvidence],
+            });
+        }
+        catch (ConnectionBindingResolutionException error) when (error.IsUnavailable)
+        {
+            return Result<NativeSourceObservation>.Fail(new Error(ErrorCode.Unavailable, "Native binding admission is temporarily unavailable.")
+            {
+                Evidence = [error.FailureCode],
+            });
         }
         catch (ConnectionBindingResolutionException)
         {
@@ -484,7 +501,7 @@ public static class NativeSourceReader
     private static Result<NativeSourceObservation> Refuse(Error error, string message)
         => Result<NativeSourceObservation>.Fail(new Error(error.Code, message)
         {
-            Evidence = error.Evidence.Where(value => value is "http:401" or "http:403" or "http:429"
+            Evidence = error.Evidence.Where(value => value is "provider-http-transport" or "http:401" or "http:403" or "http:429"
                 or "http:500" or "http:502" or "http:503" or "http:504").ToImmutableArray(),
         });
 }

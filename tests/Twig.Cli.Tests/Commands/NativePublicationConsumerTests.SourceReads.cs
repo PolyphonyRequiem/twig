@@ -62,6 +62,22 @@ public sealed partial class NativePublicationConsumerTests
     }
 
     [Fact]
+    public async Task CachedNativeReadCanShareCheckoutLeaseWithoutCallingProvider()
+    {
+        var (paths, _, _) = await RelationshipWorkspaceAsync();
+        var initial = (await ReadSource(paths)).Value;
+        var requests = _transport.TotalRequests;
+        using var shared = ConnectionOperationGate.Acquire(paths.RepoRoot);
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var cached = await ReadSource(paths, initial.Source, ct: budget.Token);
+        cached.IsSuccess.ShouldBeTrue(cached.IsSuccess ? "" : cached.Error.Message);
+        cached.Value.Source.ShouldBe(initial.Source);
+        _transport.TotalRequests.ShouldBe(requests);
+        Should.Throw<ConnectionBindingResolutionException>(() =>
+            ConnectionOperationGate.Acquire(paths.RepoRoot, exclusive: true).Dispose());
+    }
+
+    [Fact]
     public async Task NativeOnlineReadUsesFreshRemoteAccessWithoutSchemaCrawlAndExplicitSchemaReadRemainsFull()
     {
         var (paths, connection, store) = await RelationshipWorkspaceAsync();
@@ -105,7 +121,7 @@ public sealed partial class NativePublicationConsumerTests
         else _transport.ReadAccessFailure = (System.Net.HttpStatusCode)status;
         var result = await ReadSourceOnline(paths, initial.Source);
         result.IsSuccess.ShouldBeFalse();
-        if (status is 401 or 403) result.Error.Evidence.ShouldContain("http:" + status);
+        if (status != 0) result.Error.Evidence.ShouldContain("http:" + status);
         _transport.CommittedWrites.ShouldBe(0);
         using var released = ConnectionOperationGate.Acquire(paths.RepoRoot, exclusive: true);
     }

@@ -81,7 +81,14 @@ public sealed partial class AdoProvider : IProvider, IOriginalUpdateProvider, ID
     {
         try { return Result<T>.Ok(await action()); }
         catch (AdoFailure ex) { return Result<T>.Fail(ex.Error); }
-        catch (HttpRequestException ex) { return Result<T>.Fail(ErrorCode.Unavailable, $"ADO transport unavailable before mutation dispatch: {ex.Message}"); }
+        catch (HttpRequestException ex)
+        {
+            return Result<T>.Fail(new Error(ErrorCode.Unavailable, $"ADO transport unavailable before mutation dispatch: {ex.Message}")
+            {
+                Evidence = ex.StatusCode is null && ex.HttpRequestError is HttpRequestError.ConnectionError
+                    or HttpRequestError.NameResolutionError or HttpRequestError.ResponseEnded ? ["provider-http-transport"] : [],
+            });
+        }
         catch (Exception ex) when (Malformed(ex))
         { return Result<T>.Fail(ErrorCode.Unavailable, $"Invalid/incomplete ADO response: {ex.Message}"); }
     }

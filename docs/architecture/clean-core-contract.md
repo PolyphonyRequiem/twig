@@ -143,6 +143,19 @@ workspace and an explicit Bench. It never adds a pin. Contextual workspace track
 and area/sprint management commands and their aliases are retired. Explicit
 Bench rule operations, Bench-free planning metadata and workspace exclusions remain.
 
+Cached native captures and read-only identity profiles can share a checkout
+lease; the lease still excludes operations requiring exclusive access. Profile
+requests recheck the exact admission and known denial before releasing results
+and do not hold the daemon's source-cache coordinator over provider I/O.
+
+On recurring `/workspace` reads, `503 SourceBusy`, `503 SourceReadTimedOut`,
+and `503 ProviderTemporarilyUnavailable` mean no replacement membership was
+confirmed. Keep the selected Bench and saved choices, mark membership unknown,
+and retry the read with backoff. Do not treat the refusal as zero items, reuse
+old rows as current authority, or retry writes. Denial and changed-source
+outcomes still withhold content. Event-stream transport recovery is separate
+from source membership and Windows sign-in.
+
 ### Normal native ADO seed authoring
 
 `NativeItemEditor.CreateSeedAsync` accepts one explicit discovered ADO type in

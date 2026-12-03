@@ -4,7 +4,7 @@
 
 [`global.json`](../../global.json) selects the SDK; shared build properties live
 in [`Directory.Build.props`](../../Directory.Build.props).
-The source currently targets .NET 11; some reusable libraries also target .NET 10.
+All projects target .NET 11 through the root `Directory.Build.props`.
 Use [`Twig.slnx`](../../Twig.slnx) for the actual supported project inventory.
 Read the [repository guidance](../../AGENTS.md) before changing code.
 

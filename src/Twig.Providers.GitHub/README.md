@@ -2,7 +2,7 @@
 
 Phase 4 of Epic #1220 adds a standalone `IProvider` over Core and an explicitly
 opened `IStore`, normally the real SQLite adapter. The library references **only
-Core**, targets `net10.0;net11.0`, enables AOT/trim analysis and uses source-generated
+Core**, targets `net11.0`, enables AOT/trim analysis and uses source-generated
 `TwigJsonContext` plus explicit UTF-8 writers. Phase 5 now supplies a narrow native
 Core-host/CLI bridge; legacy storage is neither adopted nor migrated. See the
 [qualified profile and explicit refusals](../../docs/architecture/clean-core-contract.md#qualified-github-cli-spine).

@@ -333,13 +333,11 @@ jobs:
           if-no-files-found: warn
 
       # The supported public RenderTree boundary is not a retired UI launcher.
-      # Keep the external net10 consumer and explicit roll-forward on Linux.
       - name: External host probe (samples/Twig.DetailHost)
         if: matrix.rid == 'linux-x64'
         run: |
           set -euo pipefail
-          DOTNET_ROLL_FORWARD=Major \
-            python eng/run-bounded.py --warn-after 60 --timeout 300 -- dotnet samples/Twig.DetailHost/bin/Debug/net10.0/Twig.DetailHost.dll \
+          python eng/run-bounded.py --warn-after 60 --timeout 300 -- dotnet samples/Twig.DetailHost/bin/Debug/net11.0/Twig.DetailHost.dll \
             2>&1 | tee probe.log
           grep -q 'PROBE OK:' probe.log \
             || { echo "::error::probe exited 0 without printing PROBE OK"; exit 1; }

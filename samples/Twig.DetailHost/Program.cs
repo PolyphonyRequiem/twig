@@ -3,7 +3,7 @@ using Twig.RenderTree;
 
 namespace Twig.DetailHost;
 
-/// <summary>An external net10 consumer of the public, I/O-free RenderTree boundary.</summary>
+/// <summary>An external consumer of the public, I/O-free RenderTree boundary.</summary>
 internal static class Program
 {
     private static int Main()
@@ -35,7 +35,7 @@ internal static class Program
         if (ids.ToString() != "42" + Environment.NewLine)
             return Fail("the ID renderer must use the exact typed ID convention");
         Console.WriteLine(json);
-        Console.WriteLine("PROBE OK: external net10 RenderTree consumer preserved typed, empty, absent and full values across JSON, minimal and IDs without native services.");
+        Console.WriteLine("PROBE OK: external RenderTree consumer preserved typed, empty, absent and full values across JSON, minimal and IDs without native services.");
         return 0;
     }
 

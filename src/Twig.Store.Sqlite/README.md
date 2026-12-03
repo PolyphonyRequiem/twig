@@ -2,7 +2,7 @@
 
 Phase 2 of Epic #1220: the additive SQLite implementation of `Twig.Core.IStore`.
 It references only Core and the centrally versioned SQLite packages. Both shared
-library targets (`net10.0;net11.0`) enable AOT compatibility analyzers and disable
+library targets `net11.0`, enables AOT compatibility analyzers, and disables
 reflection-based JSON. Production commands and legacy storage are unchanged.
 
 ## Database lifecycle

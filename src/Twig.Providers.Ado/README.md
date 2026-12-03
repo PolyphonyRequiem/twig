@@ -1,7 +1,7 @@
 # Twig.Providers.Ado
 
 Phase 3 of Epic #1220 adds an Azure DevOps `IProvider` for the accepted clean core.
-This dual-target (`net10.0;net11.0`) AOT-compatible library references **only Core**.
+This AOT-compatible `net11.0` library references **only Core**.
 Pass an explicitly opened clean-core `IStore` (normally `Twig.Store.Sqlite`); it
 never discovers, initializes, migrates or resets a workspace database. The live
 CLI and its native publisher/authentication composition are **not switched**.

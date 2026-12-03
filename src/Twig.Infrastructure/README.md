@@ -58,7 +58,7 @@ This explicit ownership assertion is not binary forensics or universal rollback
 detection. Build/tests do not attest actual user history.
 
 Native host support for [twig](https://github.com/PolyphonyRequiem/twig), targeting
-.NET 10 and .NET 11. The old Domain project and general-purpose application
+.NET 11. The old Domain project and general-purpose application
 registration graph are removed, not moved into this library.
 
 The CLI composes the retained Core workspace through its closed native catalog.
@@ -95,7 +95,7 @@ replays, adopts, rewrites a digest, clears a fence or deletes evidence.
 The retained production CLI and real HTTP/SQLite boundary tests qualify the current
 composition. Compiled PE regressions verify that CLI and Infrastructure have no
 Domain dependency; `eng/verify-domain-cut.py` separately checks source/project
-absence. The public, I/O-free rendering boundary and its external .NET 10 consumer
+absence. The public, I/O-free rendering boundary and its external .NET 11 consumer
 belong to `Twig.RenderTree`, not this library.
 
 ## Explicit native connection setup

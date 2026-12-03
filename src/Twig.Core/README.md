@@ -1,6 +1,6 @@
 # Twig.Core
 
-A standalone, AOT-compatible `net10.0;net11.0` library with immutable
+A standalone, AOT-compatible `net11.0` library with immutable
 provider-neutral models, pure invariants and two ports (`IProvider`, `IStore`).
 Native CLI and panel consumers use the same item, query and Bench model.
 

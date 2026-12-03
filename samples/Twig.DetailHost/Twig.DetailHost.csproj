@@ -3,7 +3,7 @@
   <!--
     The external consumer probe for the public RenderTree boundary.
 
-    This project stands in for Bonsai's caller-owned pane. Three properties make it a
+    This project stands in for Bonsai's caller-owned pane. Two properties make it a
     real probe rather than a demo, and each is load-bearing:
 
       1. Its ONLY reference is Twig.RenderTree. No Twig.Infrastructure, no Terminal.Gui, no
@@ -11,11 +11,9 @@
          render a work item, this project stops building and the boundary claim is false.
       2. Its assembly name is NOT in Twig.RenderTree's InternalsVisibleTo list, so it can only
          see genuinely public API. A test project would silently pass on internals.
-      3. It targets net10.0 — GA — rather than requiring the CLI's preview target framework.
   -->
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
     <OutputType>Exe</OutputType>
     <RootNamespace>Twig.DetailHost</RootNamespace>
     <AssemblyName>Twig.DetailHost</AssemblyName>

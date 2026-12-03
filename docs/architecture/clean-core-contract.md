@@ -564,7 +564,7 @@ Real compiled CLI and Infrastructure PE regressions independently inspect assemb
 and type references, including an exact phase-5 binary red fixture. The separate
 `eng/verify-domain-cut.py` check inspects current source, project/build references
 and public APIs; source absence alone is not binary/runtime proof. All existing
-retained CI method groups remain required. The external .NET 10 sample now directly
+retained CI method groups remain required. The external .NET 11 sample directly
 uses the public RenderTree boundary and preserves typed, null, absent and complete
 caller values without native services. These code boundaries do not close the
 tracking Epic, merge a PR, or settle historical unknown publications.
@@ -907,7 +907,7 @@ The existing Epic temporarily tracks authorized implementation. This design neit
 that attempt nor permits its replay. The Epic stays open.
 
 The current SDK comes from `global.json` (.NET 11 RC3 at this baseline). Core follows the
-shared-library convention: `net10.0;net11.0`, `IsAotCompatible=true`, nullable references and
+shared-library convention: `net11.0`, `IsAotCompatible=true`, nullable references and
 warnings as errors. It has no project dependencies, reflection-based JSON, host services,
 credential access, provider names, process-template assumptions, database access or UI types.
 The executable keeps its existing NativeAOT, full-trimming and invariant-globalization settings.
